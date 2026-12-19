@@ -477,3 +477,24 @@ This is a transient monitor for uploaded recordings. Only the most recent
 in recent history without a new buzz. Completion or cancellation clears the
 server snapshot, so an event between polls can be missed. There is no
 durable dispatch, unattended monitoring, or real-time camera guarantee.
+
+## Completed incident review and shift handoff
+
+`GET /api/v1/analyses/{analysis_id}/incident-reviews` returns one review
+per final zone escalation, including unsaved items at revision zero. Selection
+uses the same ordered windows as clip generation and works with pre-clip
+results. Provisional live alerts cannot be marked reviewed through this API.
+The API verifies ownership, completion and the registered results digest.
+It may cache a bounded set of escalation keys per registered run to avoid
+repeated media-store reads. Notes and review states always come from SQLite.
+
+`POST` to the same path accepts the run ID, zone ID, window index, expected
+revision, status (open, follow_up or reviewed) and a note of up to 500
+characters. Stale edits return 409. Deleting an analysis cascades to its
+review records. Review state describes operator work only. It never changes
+assessments, alerts, evidence files or the risk policy.
+
+The dashboard links incidents to the annotated recording. A local plain-text
+handoff lists outstanding items first with saved notes, assessment provenance
+and video timestamps. It contains no footage or access URLs. Operators should
+keep identifiable information out of notes and treat exports as private.

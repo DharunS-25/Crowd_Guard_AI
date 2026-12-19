@@ -12,8 +12,6 @@ import imageio_ffmpeg
 
 from crowdguard_contracts.results import OverlayManifest, ResultsResponse, ZoneWindowResult
 
-from .live import RANK
-
 
 @dataclass
 class Clip:
@@ -24,19 +22,12 @@ class Clip:
 
 def plan_clips(results: ResultsResponse, overlay: OverlayManifest) -> list[Clip]:
     """Keep source-frame boundaries exact, even at fractional frame rates."""
-    windows = {(w.zone_id, w.window.index): w for w in results.windows}
+    ends = {(e.zone_id, e.window_index): e.frame_end + 1 for e in overlay.entries}
     context = max(1, round(5 * overlay.fps))
     limit = max(2 * context, round(20 * overlay.fps))
-    previous = {}
     clips: list[Clip] = []
-    for entry in sorted(overlay.entries, key=lambda e: (e.frame_end, e.zone_id)):
-        rank = RANK.get(entry.level, 0)
-        last = previous.get(entry.zone_id, 0)
-        previous[entry.zone_id] = rank
-        if rank <= last:
-            continue
-        event = windows[entry.zone_id, entry.window_index]
-        trigger = entry.frame_end + 1
+    for event in results.escalations():
+        trigger = ends[event.zone_id, event.window.index]
         start = max(0, trigger - context)
         stop = min(overlay.frame_count, trigger + context)
         if clips and start <= clips[-1].stop and stop - clips[-1].start <= limit:

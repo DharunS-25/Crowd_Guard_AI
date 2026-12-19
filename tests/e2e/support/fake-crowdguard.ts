@@ -85,6 +85,7 @@ export class FakeCrowdGuardHarness {
   private discardBlockedPut = false;
   private nextId = 0;
   private artifactRequests = new Map<string, number>();
+  private reviews = new Map<string, Record<string, unknown>>();
   private readonly fixtureDir = process.env.CROWDGUARD_E2E_FIXTURES ?? "";
   private readonly tempRoot: string;
 
@@ -203,6 +204,27 @@ export class FakeCrowdGuardHarness {
       return this.respond(route, 200, { analysis_id: pieces[1], url: `${S3_ORIGIN}/preview/${pieces[1]}`, expires_at: new Date(Date.now() + 300_000).toISOString() });
     }
     if (pieces[0] === "analyses" && pieces[2] === "results" && method === "GET") return this.results(route, pieces[1]);
+    if (pieces[0] === "analyses" && pieces[2] === "incident-reviews") {
+      const session = this.sessionByAnalysis(pieces[1]);
+      if (!session || session.status !== "completed") return this.notFound(route);
+      const rows = this.makeWindows(session).filter(row =>
+        (row.window as { index: number }).index === 0 &&
+        ["MEDIUM", "HIGH", "CRITICAL"].includes((row.assessment as { level: string }).level));
+      const key = (zone: unknown) => JSON.stringify([session.run_id, session.analysis_id, zone]);
+      if (method === "GET") return this.respond(route, 200, rows.map(row =>
+        this.reviews.get(key(row.zone_id)) ?? {
+          run_id: session.run_id, zone_id: row.zone_id, window_index: 0,
+          revision: 0, status: "open", note: "", updated_at: null,
+        }));
+      const body = request.postDataJSON();
+      const id = key(body.zone_id);
+      if (body.revision !== (this.reviews.get(id)?.revision ?? 0)) {
+        return this.respond(route, 409, { message: "Review changed" });
+      }
+      const saved = { ...body, updated_at: new Date().toISOString(), revision: body.revision + 1 };
+      this.reviews.set(id, saved);
+      return this.respond(route, 200, saved);
+    }
     if (pieces[0] === "analyses" && pieces[2] === "artifacts" && method === "GET") return this.artifactUrl(route, pieces[1], pieces[3]);
     if (pieces[0] === "analyses" && pieces.length === 2 && method === "DELETE") return this.deleteAnalysis(route, pieces[1]);
 

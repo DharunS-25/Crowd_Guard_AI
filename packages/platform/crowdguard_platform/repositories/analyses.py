@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import Any
 
 from crowdguard_contracts.analysis import AnalysisStatus
+from crowdguard_contracts.results import IncidentReviewUpdate
 
 from ..db import Database
 from ._common import ensure_owner, json_dump, json_load, row_dict, timestamp, value
@@ -192,6 +193,46 @@ class AnalysisRepository:
                 (owner_id, analysis_id),
             )
             return True
+
+    def incident_reviews(self, *, owner_id: str, analysis_id: str, run_id: str) -> list[dict]:
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                """SELECT r.run_id, r.zone_id, r.window_index, r.revision, r.status, r.note, r.updated_at
+                   FROM incident_reviews r JOIN analyses a ON a.analysis_id=r.analysis_id
+                   WHERE a.owner_id=? AND a.analysis_id=? AND a.result_run_id=r.run_id
+                     AND r.run_id=? AND a.status='completed'""",
+                (owner_id, analysis_id, run_id),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_incident_review(self, *, owner_id: str, analysis_id: str, update: IncidentReviewUpdate) -> dict | None:
+        """Check run ownership and revision inside a single SQLite write transaction."""
+        key = (analysis_id, update.run_id, update.zone_id, update.window_index)
+        with self.database.transaction() as connection:
+            active = connection.execute(
+                """SELECT 1 FROM analyses WHERE owner_id=? AND analysis_id=?
+                   AND result_run_id=? AND status='completed'""",
+                (owner_id, analysis_id, update.run_id),
+            ).fetchone()
+            if not active:
+                return None
+            when = timestamp()
+            if update.revision == 0:
+                cursor = connection.execute(
+                    """INSERT INTO incident_reviews
+                       (analysis_id, run_id, zone_id, window_index, revision, status, note, updated_at)
+                       VALUES (?, ?, ?, ?, 1, ?, ?, ?) ON CONFLICT DO NOTHING""",
+                    (*key, update.status, update.note, when),
+                )
+            else:
+                cursor = connection.execute(
+                    """UPDATE incident_reviews SET status=?, note=?, updated_at=?, revision=revision+1
+                       WHERE analysis_id=? AND run_id=? AND zone_id=? AND window_index=? AND revision=?""",
+                    (update.status, update.note, when, *key, update.revision),
+                )
+            if cursor.rowcount != 1:
+                return None
+            return {**update.model_dump(), "revision": update.revision + 1, "updated_at": when}
 
     def queue(
         self,

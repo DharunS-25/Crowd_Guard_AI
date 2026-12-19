@@ -107,7 +107,7 @@ def _result_response(analysis_id, run_id, zone_config, window_count=3):
 
 
 def _seed_completed(client, database, object_store, *, analysis_id="analysis-result", owner_id="owner-a",
-                    created_at=None, with_clips=False):
+                    created_at=None, with_clips=False, levels=()):
     owner = {"X-Owner-ID": owner_id}
     zones = ZoneConfigRepository(database)
     zone = zones.create(
@@ -130,6 +130,8 @@ def _seed_completed(client, database, object_store, *, analysis_id="analysis-res
         created_at=created_at,
     )
     result = _result_response(analysis_id, "run-a", zone)
+    for row, level in zip(result.windows, levels):
+        row.assessment = row.assessment.model_copy(update={"level": RiskLevel(level)})
     extra = []
     if with_clips:
         result.incident_clip_count = 1
@@ -327,6 +329,36 @@ def test_preview_frame_is_presigned_only_for_owned_analysis(api_environment, mon
     assert response.status_code == 200 and response.json()["analysis_id"] == analysis_id
     assert "https://s3.example.test/" in response.json()["url"]
     assert foreign.status_code == 404
+
+
+def test_review_queue_scopes_escalations_and_detects_conflicts(api_environment, monkeypatch):
+    client, database, store, _ = api_environment
+    _patch_store_io(monkeypatch, store)
+    _seed_completed(client, database, store, levels=["MEDIUM", "MEDIUM", "HIGH"])
+    base = "/api/v1/analyses/analysis-result"
+    path = base + "/incident-reviews"
+    foreign = {"X-Owner-ID": "owner-b"}
+    assert client.get(path, headers=foreign).status_code == 404
+    items = client.get(path, headers=OWNER).json()
+    assert [(r["window_index"], r["status"], r["revision"]) for r in items] == [(0, "open", 0), (2, "open", 0)]
+    edit = dict(run_id="run-a", zone_id="A", window_index=2, revision=0, status="follow_up", note="Check entry")
+    assert client.post(path, headers=foreign, json=edit).status_code == 404
+    for change in ({"window_index": 1}, {"zone_id": "unknown"}, {"run_id": "older"}):
+        assert client.post(path, headers=OWNER, json={**edit, **change}).status_code == 404
+    for change in ({"status": "LOW"}, {"note": "x" * 501}):
+        assert client.post(path, headers=OWNER, json={**edit, **change}).status_code == 422
+    saved = client.post(path, headers=OWNER, json=edit).json()
+    assert saved["revision"] == 1 and saved["updated_at"]
+    assert client.post(path, headers=OWNER, json={**edit, "note": "overwrite"}).status_code == 409
+    assert client.get(path, headers=OWNER).json()[1] == saved
+    for revision, status in enumerate(("reviewed", "open"), start=1):
+        response = client.post(path, headers=OWNER, json={**edit, "revision": revision, "status": status})
+        assert response.json()["status"] == status and response.json()["revision"] == revision + 1
+    assert client.get(base + "/results", headers=OWNER).json()["windows"][2]["assessment"]["level"] == "HIGH"
+    assert client.delete(base, headers=OWNER).status_code == 204
+    assert client.get(path, headers=OWNER).status_code == 404
+    with database.connect() as conn:
+        assert not conn.execute("SELECT 1 FROM incident_reviews").fetchall()
 
 
 def test_incident_download_requires_owner_and_registered_archive(api_environment, monkeypatch):

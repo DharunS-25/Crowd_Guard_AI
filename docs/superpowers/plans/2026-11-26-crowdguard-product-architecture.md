@@ -317,3 +317,22 @@ incident encoding, results panel, related tests and system architecture.
 - [x] Register an optional private ZIP with annotated MP4s and source timestamps.
 - [x] Group simultaneous zone escalations and bound recording lengths.
 - [x] Expose the download in Risk highlights and verify older runs still work.
+
+## Follow-up · Incident review and shift handoff
+
+1. Contract and architecture task. Update the results contract, API routes,
+   generated client, shared escalation selection, worker clip selection and tests.
+2. Persistence task. Update the platform migrations and analysis repository,
+   API analysis service and tests. Scope review records to the final run.
+3. Dashboard task. Update the web API wrapper, result review UI and styles,
+   web tests and browser fixtures/specs. Keep the existing player and navigation.
+
+- [x] Show the final escalations for new and previously completed videos.
+- [x] Save notes and review status with owner checks and conflict detection.
+- [x] Verify playback, review, reopening, and local handoff download.
+
+The IR-01 browser case covers priority ordering, playback, a saved note
+after reload, the handoff file and a 375 px viewport. IR-02 simulates a
+second edit and verifies draft recovery and reopening. The API test uses
+SQLite and a fake store to check ownership, revision conflicts, unchanged
+risk evidence and cascade deletion.

@@ -7,6 +7,8 @@ import { WindowMeasurements } from "./WindowMeasurements";
 import { cautionEntries, riskIntervals, playCautionTone } from "./cautionAlerts";
 import { countReview } from "./countReview";
 import { askVideo, type VideoAnswer } from "./askVideo";
+import { IncidentQueue } from "./IncidentQueue";
+import { formatRisk, formatTime } from "./incidentReview";
 
 const ARTIFACTS: ArtifactName[] = [
   "results.json", "features.csv", "zone_risk.csv", "overlay_manifest.json", "annotated.mp4", "manifest.json",
@@ -21,6 +23,7 @@ interface ResultsPanelProps {
 export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelProps) {
   const [result, setResult] = useState<ResultsResponse | null>(null);
   const [videoUrl, setVideoUrl] = useState("");
+  const replaySpan = useRef<{ start: number; end: number } | null>(null);
   const [videoError, setVideoError] = useState("");
   const [selectedZone, setSelectedZone] = useState("");
   const [playbackTime, setPlaybackTime] = useState(0);
@@ -128,6 +131,7 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
   };
 
   const seekZone = (zone: string, time: number) => {
+    replaySpan.current = null;
     setSelectedZone(zone);
     setPlaybackTime(time);
     const video = videoRef.current;
@@ -197,6 +201,11 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
   const updatePlayback = (video: HTMLVideoElement) => {
     const time = video.currentTime;
     setPlaybackTime(time);
+    if (replaySpan.current && time >= replaySpan.current.end && !video.seeking) {
+      replaySpan.current = null;
+      video.pause();
+      return;
+    }
     if (!replay || video.paused || video.seeking || video.ended) return;
     const entered = cautionEntries(cautions, lastPlayedTime.current, time);
     lastPlayedTime.current = time;
@@ -269,7 +278,13 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
                 preload="metadata"
                 onTimeUpdate={(event) => updatePlayback(event.currentTarget)}
                 onPlaying={(event) => updatePlayback(event.currentTarget)}
-                onSeeking={() => { lastPlayedTime.current = null; setLastAlert(""); }}
+                onSeeking={({ currentTarget }) => {
+                  lastPlayedTime.current = null;
+                  setLastAlert("");
+                  const span = replaySpan.current;
+                  if (span && Math.abs(currentTarget.currentTime - span.start) > 0.25) replaySpan.current = null;
+                }}
+                onPause={() => { replaySpan.current = null; }}
                 onError={() => {
                   if (!videoRefreshTried) {
                     setVideoRefreshTried(true);
@@ -291,6 +306,16 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
             </div>}
           </div>
           <div className="video-caption"><span>Annotated video · overlays follow the stored zone windows</span><span>{playbackTime.toFixed(1)}s</span></div>
+          {highlights.length > 0 && <IncidentQueue api={api} result={result} densityTiers={densityTiers}
+            canPlay={Boolean(videoUrl)} onReplay={async row => {
+              const video = videoRef.current;
+              if (!video) return;
+              const start = Math.max(0, row.window.end_s - 5);
+              seekZone(row.zone_id, start);
+              replaySpan.current = { start, end: row.window.end_s + 5 };
+              video.scrollIntoView({ block: "nearest" });
+              await video.play();
+            }} />}
           <form className="ask-video" aria-label="Ask this video" onSubmit={event => {
             event.preventDefault();
             const query = new FormData(event.currentTarget).get("question");
@@ -488,18 +513,6 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
 
 function formatValue(value: unknown): string {
   return typeof value === "number" ? value.toLocaleString(undefined, { maximumFractionDigits: 2 }) : value == null ? "—" : String(value);
-}
-
-function formatRisk(level: string, densityTiers: boolean): string {
-  if (level === "INSUFFICIENT_DATA") return "Insufficient data";
-  if (!densityTiers) return level;
-  return level === "MEDIUM" ? "Caution" : level[0] + level.slice(1).toLowerCase();
-}
-
-function formatTime(seconds: number): string {
-  const minutes = Math.floor(seconds / 60);
-  const remaining = seconds % 60;
-  return `${minutes}:${remaining.toFixed(1).padStart(4, "0")}`;
 }
 
 function artifactLabel(name: ArtifactName): string {

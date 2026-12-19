@@ -599,6 +599,74 @@ test("[BR-01] older runs show a seekable count increase and a private local revi
   expect(harness.sessions.size).toBe(1);
 });
 
+test("[IR-01] review an older recording, replay a zone, persist notes and export the handoff", async ({ page, crowdguard }) => {
+  await crowdguard();
+  await uploadAndReady(page);
+  await startAnalysis(page, ["ZoneC", "ZoneB", "ZoneA"]);
+  const queue = page.locator(".incident-queue");
+  await queue.locator("summary").click();
+  await expect(queue).toContainText("2 pending");
+  await expect(queue).toContainText("ZoneA · HIGH at");
+  await queue.getByRole("button", { name: "Replay incident" }).click();
+  await expect.poll(() => page.locator("#annotated-video").evaluate((video: HTMLVideoElement) => video.currentTime)).toBeGreaterThan(0);
+  await expect(page.locator(".select-label select")).toHaveValue("ZoneA");
+  await queue.getByLabel("Review status").selectOption("reviewed");
+  await queue.getByLabel("Operator note").fill("Checked the entrance");
+  await expect(queue.getByText("Download handoff")).toBeDisabled();
+  await queue.getByText("Save review").click();
+  await expect(queue).toContainText("1 pending");
+  await queue.getByText("Next pending").click();
+  await expect(queue).toContainText("ZoneC · MEDIUM at");
+  await queue.getByLabel("Review status").selectOption("follow_up");
+  await queue.getByLabel("Operator note").fill("Verify headcount");
+  await queue.getByText("Save review").click();
+  await expect(queue).toContainText("Review saved");
+  await page.reload();
+  await queue.locator("summary").click();
+  await expect(queue.getByLabel("Operator note")).toHaveValue("Verify headcount");
+  await expect(queue.getByLabel("Review status")).toHaveValue("follow_up");
+  const next = page.waitForEvent("download");
+  await queue.getByText("Download handoff").click();
+  const report = await next;
+  expect(report.suggestedFilename()).toBe("crowdguard-handoff.txt");
+  const { readFile } = await import("node:fs/promises");
+  const text = await readFile(await report.path(), "utf8");
+  expect(text).toContain("DEMONSTRATION");
+  expect(text).toContain("[Follow-up] ZoneC");
+  expect(text).toContain("[Reviewed] ZoneA");
+  expect(text).toContain("Verify headcount");
+  expect(text).toContain("Checked the entrance");
+  expect(text.indexOf("Verify headcount")).toBeLessThan(text.indexOf("Checked the entrance"));
+  expect(text).not.toContain("https://");
+  await page.setViewportSize({ width: 375, height: 810 });
+  expect(await queue.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("[IR-02] stale reviews keep the draft until the operator explicitly reloads", async ({ page, crowdguard }) => {
+  const harness = await crowdguard();
+  await uploadAndReady(page);
+  await startAnalysis(page, ["ZoneA"]);
+  const queue = page.locator(".incident-queue");
+  await queue.locator("summary").click();
+  await queue.getByLabel("Operator note").fill("My draft");
+  const path = `/analyses/${harness.latestAnalysisId}/incident-reviews`;
+  await page.evaluate(async path => {
+    const url = "http://api.crowdguard.test/api/v1" + path;
+    const [{ run_id, zone_id, window_index, revision }] = await (await fetch(url)).json();
+    await fetch(url, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ run_id, zone_id, window_index, revision, note: "Saved elsewhere", status: "reviewed" }) });
+  }, path);
+  await queue.getByText("Save review").click();
+  await expect(queue.getByRole("alert")).toContainText("Another edit");
+  await expect(queue.getByLabel("Operator note")).toHaveValue("My draft");
+  await expect(queue.getByText("Save review")).toBeDisabled();
+  await queue.getByText("Discard draft and reload").click();
+  await expect(queue.getByLabel("Operator note")).toHaveValue("Saved elsewhere");
+  await queue.getByLabel("Review status").selectOption("open");
+  await queue.getByText("Save review").click();
+  await expect(queue).toContainText("1 pending");
+});
+
 test("[DL-01] all six analysis artifacts download from fresh links", async ({ page, crowdguard }) => {
   const harness = await crowdguard();
   await uploadAndReady(page);

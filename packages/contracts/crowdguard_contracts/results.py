@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -69,6 +69,20 @@ class PolicyInfo(PolicyRef):
     sha256: str
 
 
+class IncidentReviewUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    run_id: str = Field(min_length=1)
+    zone_id: str = Field(min_length=1)
+    window_index: int = Field(ge=0)
+    revision: int = Field(ge=0)
+    status: Literal["open", "follow_up", "reviewed"]
+    note: str = Field(max_length=500)
+
+
+class IncidentReview(IncidentReviewUpdate):
+    updated_at: Optional[datetime] = None
+
+
 class ResultsResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
     schema_version: str = "results.v1"
@@ -82,6 +96,18 @@ class ResultsResponse(BaseModel):
     windows: List[ZoneWindowResult]
     incident_clip_count: int = Field(default=0, ge=0)
     next_cursor: Optional[str] = None
+
+    def escalations(self) -> list[ZoneWindowResult]:
+        """Derive incidents from the full final run before any pagination."""
+        rank = {RiskLevel.MEDIUM: 1, RiskLevel.HIGH: 2, RiskLevel.CRITICAL: 3}
+        previous = {}
+        events = []
+        for row in sorted(self.windows, key=lambda w: (w.window.index, w.zone_id)):
+            current = rank.get(row.assessment.level, 0)
+            if current > previous.get(row.zone_id, 0):
+                events.append(row)
+            previous[row.zone_id] = current
+        return events
 
 
 class OverlayManifestEntry(BaseModel):

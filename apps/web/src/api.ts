@@ -31,6 +31,8 @@ export type ResultsResponse = Omit<GeneratedResultsResponse, "windows"> & {
 };
 export type ArtifactName = Schemas["ArtifactName"];
 export type ArtifactLink = Schemas["ArtifactLink"];
+export type IncidentReview = Schemas["IncidentReview"];
+export type IncidentReviewUpdate = Schemas["IncidentReviewUpdate"];
 
 export interface CrowdGuardApi extends UploadApi {
   getMonitor(signal?: AbortSignal): Promise<LiveMonitor>;
@@ -42,6 +44,8 @@ export interface CrowdGuardApi extends UploadApi {
   cancelAnalysis(analysisId: string): Promise<AnalysisStatusResponse>;
   getPreviewFrame(analysisId: string): Promise<PreviewFrameLink>;
   getResults(analysisId: string, cursor?: string): Promise<ResultsResponse>;
+  getIncidentReviews(analysisId: string): Promise<IncidentReview[]>;
+  saveIncidentReview(analysisId: string, update: IncidentReviewUpdate): Promise<IncidentReview>;
   getArtifact(analysisId: string, name: ArtifactName): Promise<ArtifactLink>;
 }
 
@@ -92,6 +96,10 @@ export function createApi(baseUrl = import.meta.env.VITE_API_BASE_URL || "http:/
       if (cursor) query.set("cursor", cursor);
       return request(`/api/v1/analyses/${encodeURIComponent(analysisId)}/results?${query}`);
     },
+    getIncidentReviews: (id) => request(`/api/v1/analyses/${encodeURIComponent(id)}/incident-reviews`),
+    saveIncidentReview: (id, update) => request(
+      `/api/v1/analyses/${encodeURIComponent(id)}/incident-reviews`, json(update),
+    ),
     getArtifact: (analysisId, name) => request(
       `/api/v1/analyses/${encodeURIComponent(analysisId)}/artifacts/${encodeURIComponent(name)}`,
     ),

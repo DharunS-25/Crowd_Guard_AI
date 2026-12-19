@@ -7,8 +7,10 @@ import hashlib
 import json
 import tempfile
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from crowdguard_contracts.analysis import (
@@ -20,7 +22,7 @@ from crowdguard_contracts.analysis import (
     ZoneConfigRef,
 )
 from crowdguard_contracts.errors import ApiError, ErrorCode
-from crowdguard_contracts.results import ArtifactLink, ArtifactName, ResultsResponse
+from crowdguard_contracts.results import ArtifactLink, ArtifactName, IncidentReview, IncidentReviewUpdate, ResultsResponse
 from crowdguard_platform.storage.object_store import ObjectStore
 
 
@@ -39,6 +41,8 @@ class AnalysisService:
         self.artifacts = artifacts
         self.audit = audit
         self.object_store = object_store
+        self._incident_lock = Lock()
+        self._incident_index: OrderedDict[tuple, tuple[tuple[str, int], ...]] = OrderedDict()
 
     def status(self, *, owner_id: str, analysis_id: str) -> AnalysisStatusResponse:
         record = self._owned(owner_id, analysis_id)
@@ -121,6 +125,17 @@ class AnalysisService:
             raise AnalysisServiceError(ErrorCode.INVALID_STATE, "Analysis results are not ready", status_code=409)
         artifact = self._registered_artifact(owner_id, analysis_id, run_id, ArtifactName.RESULTS_JSON.value)
         offset = self._decode_cursor(cursor, run_id) if cursor else 0
+        response = self._read_results(analysis_id, run_id, artifact)
+        if offset > len(response.windows):
+            raise AnalysisServiceError(ErrorCode.VALIDATION_ERROR, "Results cursor is out of range", status_code=400)
+        if not offset:
+            self._remember_incidents(owner_id, response, artifact["sha256"])
+        page = response.windows[offset:offset + limit]
+        next_offset = offset + len(page)
+        next_cursor = self._encode_cursor(run_id, next_offset) if next_offset < len(response.windows) else None
+        return response.model_copy(update={"windows": page, "next_cursor": next_cursor})
+
+    def _read_results(self, analysis_id: str, run_id: str, artifact: dict) -> ResultsResponse:
         with tempfile.TemporaryDirectory(prefix="crowdguard-results-") as temp_dir:
             local = Path(temp_dir) / "results.json"
             try:
@@ -135,12 +150,51 @@ class AnalysisService:
                 raise AnalysisServiceError(ErrorCode.PROCESSING_FAILED, "Registered results could not be read", status_code=503) from exc
         if response.analysis_id != analysis_id or response.run_id != run_id:
             raise AnalysisServiceError(ErrorCode.PROCESSING_FAILED, "Registered results do not match the active run", status_code=503)
-        if offset > len(response.windows):
-            raise AnalysisServiceError(ErrorCode.VALIDATION_ERROR, "Results cursor is out of range", status_code=400)
-        page = response.windows[offset:offset + limit]
-        next_offset = offset + len(page)
-        next_cursor = self._encode_cursor(run_id, next_offset) if next_offset < len(response.windows) else None
-        return response.model_copy(update={"windows": page, "next_cursor": next_cursor})
+        return response
+
+    def _remember_incidents(self, owner_id: str, results: ResultsResponse, digest: str):
+        key = (owner_id, results.analysis_id, results.run_id, digest)
+        incidents = tuple((row.zone_id, row.window.index) for row in results.escalations())
+        with self._incident_lock:
+            self._incident_index[key] = incidents
+            self._incident_index.move_to_end(key)
+            if len(self._incident_index) > 8:
+                self._incident_index.popitem(last=False)
+        return incidents
+
+    def _incident_keys(self, owner_id: str, analysis_id: str):
+        record = self._owned(owner_id, analysis_id)
+        run_id = record.get("result_run_id")
+        if record["status"] != AnalysisStatus.COMPLETED.value or not run_id:
+            raise AnalysisServiceError(ErrorCode.INVALID_STATE, "Analysis results are not ready", status_code=409)
+        artifact = self._registered_artifact(owner_id, analysis_id, run_id, ArtifactName.RESULTS_JSON.value)
+        key = (owner_id, analysis_id, run_id, artifact["sha256"])
+        with self._incident_lock:
+            incidents = self._incident_index.get(key)
+        if incidents is None:
+            results = self._read_results(analysis_id, run_id, artifact)
+            incidents = self._remember_incidents(owner_id, results, artifact["sha256"])
+        return run_id, incidents
+
+    def incident_reviews(self, *, owner_id: str, analysis_id: str) -> list[IncidentReview]:
+        run_id, incidents = self._incident_keys(owner_id, analysis_id)
+        saved = self.analyses.incident_reviews(owner_id=owner_id, analysis_id=analysis_id, run_id=run_id)
+        by_key = {(row["zone_id"], row["window_index"]): IncidentReview(**row) for row in saved}
+        return [
+            by_key.get((zone, index)) or IncidentReview(
+                run_id=run_id, zone_id=zone, window_index=index, revision=0, status="open", note=""
+            )
+            for zone, index in incidents
+        ]
+
+    def save_incident_review(self, *, owner_id: str, analysis_id: str, update: IncidentReviewUpdate) -> IncidentReview:
+        run_id, incidents = self._incident_keys(owner_id, analysis_id)
+        if update.run_id != run_id or (update.zone_id, update.window_index) not in incidents:
+            raise AnalysisServiceError(ErrorCode.NOT_FOUND, "Incident was not found", status_code=404)
+        saved = self.analyses.save_incident_review(owner_id=owner_id, analysis_id=analysis_id, update=update)
+        if saved is None:
+            raise AnalysisServiceError(ErrorCode.INVALID_STATE, "Review changed. Reload before editing.", status_code=409)
+        return IncidentReview(**saved)
 
     def artifact(self, *, owner_id: str, analysis_id: str, name: str) -> ArtifactLink:
         record = self._owned(owner_id, analysis_id)
@@ -209,6 +263,10 @@ class AnalysisService:
             raise AnalysisServiceError(ErrorCode.PROCESSING_FAILED, "Analysis data could not be deleted", status_code=503) from exc
         if not self.analyses.delete_with_audit(owner_id=owner_id, analysis_id=analysis_id, actor_id=owner_id):
             raise AnalysisServiceError(ErrorCode.INVALID_STATE, "Analysis changed before it could be deleted", status_code=409)
+        with self._incident_lock:
+            for key in list(self._incident_index):
+                if key[:2] == (owner_id, analysis_id):
+                    del self._incident_index[key]
 
     def _owned(self, owner_id: str, analysis_id: str) -> dict[str, Any]:
         record = self.analyses.get(owner_id=owner_id, analysis_id=analysis_id)

@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict
 
 from crowdguard_contracts.analysis import AnalysisStatus, AnalysisStatusResponse, StartAnalysisRequest
-from crowdguard_contracts.results import ArtifactLink, ResultsResponse
+from crowdguard_contracts.results import ArtifactLink, IncidentReview, IncidentReviewUpdate, ResultsResponse
 
 from ..auth import get_owner_id
 from ..services.analyses import AnalysisService
@@ -70,6 +70,17 @@ def get_results(
     cursor: str | None = None,
 ):
     return _service(request).results(owner_id=owner_id, analysis_id=analysis_id, limit=limit, cursor=cursor)
+
+
+@router.get("/{analysis_id}/incident-reviews", response_model=list[IncidentReview])
+def list_incident_reviews(analysis_id: str, request: Request, owner_id: str = Depends(get_owner_id)):
+    return _service(request).incident_reviews(owner_id=owner_id, analysis_id=analysis_id)
+
+
+@router.post("/{analysis_id}/incident-reviews", response_model=IncidentReview)
+def save_incident_review(analysis_id: str, payload: IncidentReviewUpdate, request: Request,
+                         owner_id: str = Depends(get_owner_id)):
+    return _service(request).save_incident_review(owner_id=owner_id, analysis_id=analysis_id, update=payload)
 
 
 @router.get("/{analysis_id}/artifacts/{name}", response_model=ArtifactLink)
