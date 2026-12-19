@@ -1,6 +1,18 @@
 """Transient, owner-scoped worker previews. Never published as result artifacts."""
+from typing import Literal
 from pydantic import BaseModel, Field
 from .assessment import RiskLevel
+
+
+class CapacityOutlook(BaseModel):
+    """Experimental arithmetic projection in source-video seconds."""
+
+    version: Literal["capacity.v1"] = "capacity.v1"
+    state: Literal["missing_limit", "unreliable", "warming_up", "at_limit", "no_projection", "approaching"]
+    eta_s: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    horizon_s: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    rate_per_s: float | None = Field(default=None, allow_inf_nan=False)
+    rising_pairs: int | None = Field(default=None, ge=0, le=6)
 
 
 class LiveZone(BaseModel):
@@ -10,6 +22,7 @@ class LiveZone(BaseModel):
     capacity: int | None
     density: float | None
     reasons: list[str]
+    capacity_outlook: CapacityOutlook | None = None
 
 
 class LiveEvent(BaseModel):

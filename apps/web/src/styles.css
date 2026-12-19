@@ -289,6 +289,12 @@ footer { display: flex; justify-content: space-between; gap: 18px; padding: 19px
 .risk-highlights button { flex-wrap: wrap; align-items: center; white-space: normal; }
 .risk-highlights button strong { flex: 1 1 70px; overflow-wrap: anywhere; }
 .risk-highlights button[aria-current] { background: #e5f6f3; box-shadow: inset 3px 0 var(--teal-dark); }
+.capacity-history { padding: 12px; border: 1px solid var(--line); border-radius: 9px; font-size: 14px; }
+.capacity-history summary { font-weight: 600; }
+.capacity-history p { line-height: 1.5; }
+.capacity-history button { flex-wrap: wrap; white-space: normal; overflow-wrap: anywhere; }
+.capacity-history button span { flex-shrink: 1; }
+.current-zones li small.projected-limit { color: #704300; background: #fff4d5; padding: 6px; border-radius: 6px; }
 .ready-video-actions a { display: inline-flex; align-items: center; }
 .alarm-file-controls { display: grid; gap: 8px; margin-top: 12px; }
 .alarm-file-controls label { font-weight: 600; }

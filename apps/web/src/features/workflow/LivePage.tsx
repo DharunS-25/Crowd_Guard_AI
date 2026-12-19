@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { CrowdGuardApi, LiveMonitor } from "../../api";
 import { playCautionTone } from "../results/cautionAlerts";
+import { outlookText } from "../results/capacity";
 import { alertTitle, collectAlerts, describeEvent, levelNames as names, type AlertMessage } from "./liveAlerts";
 import "./live.css";
 
@@ -8,6 +9,7 @@ type Job = LiveMonitor["jobs"][number];
 
 function Feed({ job }: { job: Job }) {
   const snap = job.snapshot;
+  const forecasts = snap?.zones.filter(zone => zone.capacity_outlook?.state === "approaching") ?? [];
   const percent = Math.round(job.progress * 100);
   const [stale, setStale] = useState(false);
   useEffect(() => {
@@ -33,12 +35,21 @@ function Feed({ job }: { job: Job }) {
     {snap && <section>
       <p className="eyebrow">{snap.window_end_s == null ? "Waiting for a full measurement window" :
         "Last assessed through " + snap.window_end_s.toFixed(2) + " s"}</p>
+      {job.lease_active && !stale && job.stage === "decode_detect_track" && <div role="status">
+        {forecasts.map(zone => <div className="capacity-notice" key={zone.zone_id}>
+          <strong>{zone.zone_id} · Approaching capacity</strong>
+          <span>{outlookText(zone.capacity_outlook!)} · {zone.people} of {zone.capacity} people</span>
+          <small>Experimental · Video time at the current trend. Agreement is not a probability.</small>
+        </div>)}
+      </div>}
       {snap.zones.length > 0 && <div className="live-table"><table>
         <thead><tr><th>Zone</th><th>People / limit</th><th>People/m²</th><th>Tier</th></tr></thead>
         <tbody>{snap.zones.map(zone => <tr key={zone.zone_id}>
           <td>{zone.zone_id}</td>
           <td>{zone.people} / {zone.capacity ?? "—"}
-            {zone.capacity != null && zone.people > zone.capacity && <strong> · {zone.people - zone.capacity} over</strong>}</td>
+            {zone.capacity != null && zone.people > zone.capacity && <strong> · {zone.people - zone.capacity} over</strong>}
+            {zone.capacity_outlook && zone.capacity_outlook.state !== "approaching" &&
+              <small>{outlookText(zone.capacity_outlook)}</small>}</td>
           <td>{zone.density?.toFixed(2) ?? "—"}</td>
           <td><span className={"live-level " + zone.level}>{names[zone.level]}</span>
             {zone.level === "INSUFFICIENT_DATA" && <small>{zone.reasons.includes("NO_DETECTIONS")

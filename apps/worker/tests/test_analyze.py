@@ -128,6 +128,8 @@ def test_measured_zones_publish_four_risk_bands(tmp_path, worker_context):
     )
     assert previews[0].zones == [] and previews[0].jpeg.startswith("/9j")
     assert [z.level for z in previews[-1].zones] == levels
+    assert all(z.capacity_outlook.state == "missing_limit" for z in previews[-1].zones)
+    assert all(w.capacity_outlook.state == "missing_limit" for w in run.results.windows)
     assert [e.level for e in previews[-1].events] == levels[1:]
     assert previews[-1].window_end_s == 3
     prefix = "analyses/analysis-a/runs/run-bands/"
@@ -495,6 +497,20 @@ def test_parallel_workers_publish_separate_previews_before_completion(tmp_path, 
     assert monitor.read("owner-a")["jobs"] == []
     for key in snapshots:
         assert ctx["analyses"].get(owner_id="owner-a", analysis_id=key)["status"] == "completed"
+
+
+def test_live_capacity_warning_does_not_raise_a_risk_alarm():
+    from crowdguard.risk.policy import DEFAULT_POLICY_PATH, DecisionPolicy
+    from crowdguard_worker.live import PreviewPublisher
+
+    monitor = PreviewPublisher("test", DecisionPolicy.load(DEFAULT_POLICY_PATH).bind([]), [], None)
+    for index, row in enumerate(make_windows(zones=("door",), n=4)):
+        row.values.update(people_count_end=6 + index, configured_capacity=10, density_people_per_m2=1)
+        monitor.update(row)
+    assert monitor.latest["door"].capacity_outlook.state == "approaching"
+    assert monitor.latest["door"].capacity_outlook.eta_s == 1
+    assert monitor.latest["door"].level == "LOW"
+    assert not monitor.events
 
 
 def test_live_events_capture_the_original_window_and_only_repeat_after_recovery():

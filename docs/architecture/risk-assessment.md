@@ -97,6 +97,27 @@ The orchestrator builds a `FeatureSequence` per `(analysis_id, camera_id, zone_i
   - running them on zone crops instead of whole frames is an unvalidated domain shift (D-06). Until a parity-tested feature producer exists, their evidence is `SKIPPED_INELIGIBLE` with reason `NO_FEATURE_PRODUCER_FOR_SCHEMA`;
   - `outputs/metrics/recommendation.txt` ("Recommend LSTM for deployment") compares two experiments. It is not deployment approval.
 
+## Experimental capacity outlook v1
+
+This arithmetic projection asks when a zone's tracked count would reach
+its configured limit if the recent rate continued. It uses the last four
+complete observations for the same camera and zone within one run. The
+rate is the median of six pairwise count slopes in video seconds. Show
+an approaching-limit warning only if at least five slopes are positive,
+the latest count rose, and the projected crossing falls within the observed
+time span (three one-second steps for the normal pipeline). Agreement is
+the number of positive slopes out of six. It is not a probability or a
+calibrated measure of detection accuracy. These experimental display rules
+do not define a venue limit or a safety threshold.
+
+Missing capacity, bad timing, missed frames, missing detections, degraded
+observations or a changed limit prevent extrapolation. A valid count at or
+above the limit is a current observation. Never estimate capacity from area.
+Neither warnings nor observations enter severity fusion, alarms, or incident
+selection. On playback compare each warning with later usable counts up to
+its horizon. Distinguish observed crossings, no observed crossing, and
+unscorable windows. A detector comparison cannot validate real crowd safety.
+
 ## Experimental count direction forecast
 
 The default worker also produces `crowdguard-count-trend` evidence in the

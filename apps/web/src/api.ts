@@ -5,6 +5,7 @@ import type { UploadApi } from "./features/upload/upload";
 
 type Schemas = components["schemas"];
 export type LiveMonitor = Schemas["LiveMonitor"];
+export type CapacityOutlook = Schemas["CapacityOutlook"];
 export type AnalysisStatus = Schemas["AnalysisStatus"];
 export type AnalysisStatusResponse = Schemas["AnalysisStatusResponse"];
 export type ZoneConfigCreate = Schemas["ZoneConfigCreate"];

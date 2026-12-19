@@ -18,6 +18,7 @@ import imageio_ffmpeg
 import numpy as np
 
 from crowdguard_contracts.features import ZONE_WINDOW_FEATURES_V2
+from crowdguard.capacity import CapacityTracker
 from crowdguard.models.base import CountTrendAdapter
 from crowdguard.models.orchestrator import Orchestrator, ProjectionProducer
 from crowdguard.overlay import OverlayRenderer, build_overlay_manifest
@@ -197,7 +198,10 @@ def run_analysis(
             request = AnalysisInput(
                 source=source_path,
                 zones=[
-                    ZoneSpec(zone_id=item.zone_id, points=item.points, capacity=item.capacity,
+                    ZoneSpec(zone_id=item.zone_id, points=item.points,
+                             # Ignore malformed legacy limits before CSV conversion can truncate them.
+                             capacity=item.capacity if item.capacity and item.capacity.is_integer()
+                             and len((item.capacity_source or "").strip()) >= 3 else None,
                              floor_area_m2=item.floor_area_m2, area_source=item.area_source,
                              expected_direction=item.expected_direction)
                     for item in zone_config.zones
@@ -256,6 +260,7 @@ def run_analysis(
                 policy_inputs = [] if adapters is None else evidence_by_window.get(key, [])
                 decisions[key] = policy.assess(window, policy_inputs, history=tuple(history))
                 history.append(window)
+            capacity = CapacityTracker()
             result_windows = [
                 ZoneWindowResult(
                     analysis_id=analysis_id,
@@ -270,6 +275,7 @@ def run_analysis(
                         units=window.feature_schema.units,
                     ),
                     data_quality=window.data_quality,
+                    capacity_outlook=capacity.observe(window),
                     rule_signals=decisions[(window.zone_id, window.window.index)].rule_signals,
                     model_evidence=evidence_by_window.get((window.zone_id, window.window.index), []),
                     assessment=decisions[(window.zone_id, window.window.index)].assessment,

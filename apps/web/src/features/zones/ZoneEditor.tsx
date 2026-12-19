@@ -193,7 +193,7 @@ export function ZoneEditor({ previewUrl, zones, onZonesChange, onDraftChange, on
         <p aria-live="polite">{estimate == null ? 'Enter positive decimal values for area and planning density to estimate headcount.' :
           <><strong>Area estimate · {estimate.toLocaleString()} {estimate === 1 ? 'person' : 'people'}</strong>
           {Number.isSafeInteger(Number(limit)) && Number(limit) > 0 && estimate > Number(limit) && ' · Above the entered venue limit'}</>}</p>
-        <p>Only enter a documented limit for this exact zone. Saving it enables occupancy comparisons during playback.</p>
+        <p>Only enter a documented limit for this exact zone. It enables occupancy comparisons and experimental time-to-limit warnings.</p>
         </details>
       </fieldset>
       <div className="zone-controls">

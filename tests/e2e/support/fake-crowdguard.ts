@@ -21,6 +21,7 @@ export interface FakeHarnessOptions {
   maxUploadSessions?: number;
   unknownRisk?: boolean;
   incidentClipCount?: number;
+  capacityExample?: boolean;
   holdAt?: "queued" | "processing";
   firstArtifactExpires?: string;
 }
@@ -521,6 +522,7 @@ export class FakeCrowdGuardHarness {
     const levels: Record<string, string> = { ZoneA: "HIGH", ZoneB: "LOW", ZoneC: "MEDIUM", entry: "HIGH", stage: "LOW" };
     return zoneIds.flatMap((zoneId) => (shortClip ? [0] : [0, 1, 2]).map((index) => {
       const level = this.options.unknownRisk || shortClip ? "INSUFFICIENT_DATA" : levels[zoneId] ?? "MEDIUM";
+      const capacity = this.options.capacityExample ? 7 : undefined;
       const warnings = shortClip ? ["WARMUP_INCOMPLETE"] : emptyScene ? ["NO_DETECTIONS"] : [];
       return {
         analysis_id: session.analysis_id,
@@ -528,7 +530,10 @@ export class FakeCrowdGuardHarness {
         camera_id: "cam-1",
         zone_id: zoneId,
         window: { index, start_s: index, end_s: index + 1 },
-        features: { schema_id: "zone_window_features", schema_version: "1.0.0", values: { people_count_avg: emptyScene ? 0 : index + 4, people_count_end: emptyScene ? 0 : index + 5, image_density_proxy_per_10000_px: emptyScene ? 0 : 1.25, mean_speed_px_per_s: emptyScene ? 0 : 12.5 }, units: {} },
+        capacity_outlook: !capacity ? undefined : { version: "capacity.v1", ...(index === 1 && zoneId === "ZoneA"
+          ? { state: "approaching", eta_s: 1, rising_pairs: 6, rate_per_s: 1, horizon_s: 3 }
+          : { state: index === 2 ? "at_limit" : "warming_up" }) },
+        features: { schema_id: "zone_window_features", schema_version: "1.0.0", values: { configured_capacity: capacity, people_count_avg: emptyScene ? 0 : index + 4, people_count_end: emptyScene ? 0 : index + 5, image_density_proxy_per_10000_px: emptyScene ? 0 : 1.25, mean_speed_px_per_s: emptyScene ? 0 : 12.5 }, units: {} },
         data_quality: { state: shortClip ? "INSUFFICIENT" : "OK", warnings, frames_expected: shortClip ? 10 : 10, frames_decoded: shortClip ? 8 : 10 },
         rule_signals: [],
         model_evidence: this.options.unknownRisk || shortClip ? [] : [

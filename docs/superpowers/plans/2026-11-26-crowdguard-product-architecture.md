@@ -336,3 +336,19 @@ after reload, the handoff file and a 375 px viewport. IR-02 simulates a
 second edit and verifies draft recovery and reopening. The API test uses
 SQLite and a fake store to check ownership, revision conflicts, unchanged
 risk evidence and cascade deletion.
+
+## Follow-up · Experimental capacity outlook
+
+1. Contracts and architecture. Add a versioned optional outlook to live zones
+   and result windows and regenerate the client. Keep historical reads compatible.
+2. Core and worker. Share a causal count extrapolation between live previews
+   and final windows. Cover quality, isolation and timing with deterministic tests.
+3. Web and tests. Add visual warnings to Live and replay, retrospective
+   comparison and targeted browser coverage. Verify two indoor recordings in
+   parallel and keep hypothetical limits separate from their saved settings.
+
+- [x] Verify live and final outlooks agree and leave risk assessments unchanged.
+- [x] Check the dashboard and the two-recording simulation.
+
+The [indoor replay report](../../testing/capacity-outlook.md) records the
+simulated limits, timing, missed crossings and limits of the evidence.

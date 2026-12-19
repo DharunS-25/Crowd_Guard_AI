@@ -12,6 +12,7 @@ from .analysis import SourceMetadata, ZoneConfigRef
 from .assessment import AssessmentStatus, PolicyRef, RiskLevel, RuleSignal, ZoneRiskAssessment
 from .evidence import ModelDescriptor, ModelEvidence
 from .features import DataQuality, FeatureSchema, FeatureValue, Window
+from .monitor import CapacityOutlook
 
 
 class ArtifactName(str, Enum):
@@ -62,6 +63,7 @@ class ZoneWindowResult(BaseModel):
     rule_signals: List[RuleSignal] = Field(default_factory=list)
     model_evidence: List[ModelEvidence] = Field(default_factory=list)
     assessment: ZoneRiskAssessment
+    capacity_outlook: Optional[CapacityOutlook] = None
 
 
 class PolicyInfo(PolicyRef):

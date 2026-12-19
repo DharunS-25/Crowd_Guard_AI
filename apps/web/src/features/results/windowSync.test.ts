@@ -13,6 +13,35 @@ it("compares the final observed count only against a configured limit", () => {
   }
 });
 import type { ZoneWindowResult } from "../../api";
+import { capacityReview, outlookText } from "./capacity";
+
+it("checks projections only against later usable counts in the same zone and run", () => {
+  const rows = [0, 1, 2, 3].map(index => {
+    const row = windowRow("East", index, index, index + 1);
+    row.features.values = { configured_capacity: 8, people_count_end: 6 };
+    row.capacity_outlook = { state: "no_projection" };
+    return row;
+  });
+  rows[0].capacity_outlook = { state: "approaching", eta_s: 2, horizon_s: 3, rising_pairs: 5 };
+  expect(outlookText(rows[0].capacity_outlook)).toContain("5/6");
+  expect(capacityReview(rows)[0].outcome).toBe("Not reached");
+  expect(capacityReview(rows.slice(0, 3))[0].outcome).toBe("Incomplete");
+  rows[2].capacity_outlook = { state: "at_limit" };
+  rows[2].features.values.people_count_end = 8;
+  expect(capacityReview(rows)).toHaveLength(1);
+  expect(capacityReview([...rows].reverse())[0].outcome).toBe("Reached");
+  for (const key of ["analysis_id", "run_id", "camera_id", "zone_id"] as const) {
+    const isolated = rows.map((row, index) => index === 2 ? { ...row, [key]: "other" } : row);
+    expect(capacityReview(isolated)[0].outcome).toBe("Incomplete");
+  }
+  rows[1].capacity_outlook = { state: "unreliable" };
+  expect(capacityReview(rows)[0].outcome).toBe("Incomplete");
+  expect(capacityReview(rows)).toHaveLength(1);
+  rows[1].capacity_outlook = { state: "warming_up" };
+  expect(capacityReview(rows.slice(1))[0].outcome).toBe("No advance warning");
+  expect(capacityReview(rows.slice(2))).toEqual([]);
+  expect(capacityReview([windowRow("Old", 0, 0, 1)])).toEqual([]);
+});
 
 function windowRow(zoneId: string, index: number, start: number, end: number): ZoneWindowResult {
   return {

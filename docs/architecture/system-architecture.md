@@ -478,6 +478,15 @@ in recent history without a new buzz. Completion or cancellation clears the
 server snapshot, so an event between polls can be missed. There is no
 durable dispatch, unattended monitoring, or real-time camera guarantee.
 
+## Experimental capacity outlook
+
+The worker computes the same optional `capacity_outlook` on every live zone
+and completed results window using bounded state local to that run. The
+dashboard shows projected crossings on the Live monitor and links historical
+warnings to playback. A missing field means an earlier run without projections.
+No extra inference, object-store reads or API requests are required. See
+[calculation and exclusions](risk-assessment.md#experimental-capacity-outlook-v1).
+
 ## Completed incident review and shift handoff
 
 `GET /api/v1/analyses/{analysis_id}/incident-reviews` returns one review

@@ -6,6 +6,7 @@ import { explainRiskReadiness } from './riskReadiness';
 import { WindowMeasurements } from "./WindowMeasurements";
 import { cautionEntries, riskIntervals, playCautionTone } from "./cautionAlerts";
 import { countReview } from "./countReview";
+import { capacityReview, outcomeText, outlookText } from "./capacity";
 import { askVideo, type VideoAnswer } from "./askVideo";
 import { IncidentQueue } from "./IncidentQueue";
 import { formatRisk, formatTime } from "./incidentReview";
@@ -108,6 +109,8 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
   const insufficientCount = sortedWindows.filter((row) => row.assessment.level === "INSUFFICIENT_DATA").length;
   const riskReadiness = explainRiskReadiness(sortedWindows.filter(row => row.assessment.level === 'INSUFFICIENT_DATA').flatMap(row => [...(row.assessment.reason_codes ?? []), ...(row.data_quality.warnings ?? [])]));
   const review = useMemo(() => countReview(sortedWindows), [sortedWindows]);
+  const capacityEvents = useMemo(() => capacityReview(sortedWindows), [sortedWindows]);
+  const missed = capacityEvents.filter(event => event.outcome === "No advance warning").length;
   const { peak, rises, score } = review;
   const largest = rises[0];
 
@@ -243,6 +246,9 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
       "", "Recorded risk highlights, highest level first",
       ...highlights.map(h => `${formatRisk(h.level, densityTiers)} · ${h.zone} · ${formatTime(h.start)}–${formatTime(h.end)}`),
       ...(!highlights.length ? ["No elevated intervals recorded. Review any missing risk data separately."] : []),
+      ...(capacityEvents.length ? ["", "Experimental capacity review · outcomes use tracked counts",
+        ...capacityEvents.map(({ row, outcome }) =>
+          `${row.zone_id} · ${formatTime(row.window.end_s)} · ${outlookText(row.capacity_outlook!)} · ${outcomeText(row, outcome)}`)] : []),
       ...(trend ? ["", "Experimental next-window count forecast", trend.model_id + " " + trend.model_version,
         comparison, `${score.ties} tied predictions excluded. Scores compare with detector counts only.`] : []),
     ];
@@ -383,11 +389,26 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
                 <strong>{row.zone_id}</strong>
                 <span className={`live-level ${row.assessment.level}`}>{formatRisk(row.assessment.level, densityTiers)}</span>
                 <span>{formatValue(row.features.values.people_count_end)} people</span>
+                {row.capacity_outlook && <small className={row.capacity_outlook.state === "approaching" ? "projected-limit" : ""}>
+                  {outlookText(row.capacity_outlook)}{row.capacity_outlook.state === "approaching" && " · Experimental"}
+                </small>}
                 {review.forecasts.has(row) && <small>Prior forecast · {review.forecasts.get(row) === "tie" ?
                   "No clear direction" : review.forecasts.get(row)?.toLowerCase()} · Experimental</small>}
               </li>)}
             </ul> : <p className="muted">No zone measurements at this playback time.</p>}
           </section>
+          {capacityEvents.length > 0 && <details className="playback-alert-list capacity-history">
+            <summary>Capacity review · {capacityEvents.length - missed} warnings · {missed} unpredicted crossings</summary>
+            <p>Experimental estimates start at the window end. Outcomes compare later tracked counts with the limit. An unpredicted crossing means the count reached the limit without an advance warning, including during warm-up.</p>
+            <ul>{capacityEvents.map(({ row, outcome }) =>
+              <li key={row.zone_id + ":" + row.window.index}>
+                <button type="button" className="button button-quiet" disabled={!videoUrl} onClick={() => seekTo(row, true)}>
+                  <strong>{row.zone_id} · {formatTime(row.window.end_s)}</strong>
+                  <span>{outlookText(row.capacity_outlook!)}</span>
+                  <span>{outcomeText(row, outcome)}</span>
+                </button>
+              </li>)}</ul>
+          </details>}
           <section className="count-review" aria-label="Automatic video review">
             <header><h3>Video brief</h3>
               <button type="button" className="button button-quiet" onClick={downloadBrief}>Download brief</button>

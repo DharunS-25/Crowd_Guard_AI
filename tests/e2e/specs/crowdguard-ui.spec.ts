@@ -757,7 +757,22 @@ test("[IS-04] a hostile display filename is rendered as text, not active markup"
   await expect(page.locator(".drop-zone img[onerror], .drop-zone script")).toHaveCount(0);
 });
 
-test("parallel monitor separates runs and sounds once on escalation", async ({ page, crowdguard }) => {
+test("[CP-02] capacity warning links to its recorded zone and compares subsequent counts", async ({ page, crowdguard }) => {
+  await crowdguard({ capacityExample: true });
+  await uploadAndReady(page);
+  await startAnalysis(page, ["ZoneA", "ZoneB"]);
+  const warnings = page.locator(".capacity-history");
+  await warnings.locator("summary").click();
+  await expect(warnings).toContainText("Reached · 3.0 s horizon");
+  await expect(warnings.getByRole("button", { name: /ZoneB/ })).toContainText("No advance warning");
+  await warnings.getByRole("button", { name: /ZoneA/ }).click();
+  await expect(page.locator(".current-zones")).toContainText("Limit projected in ~1.0 s");
+  await expect(page.locator(".current-zones")).toContainText("HIGH");
+  await page.setViewportSize({ width: 375, height: 812 });
+  expect(await warnings.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("[CP-01] parallel monitor separates runs and sounds once on escalation", async ({ page, crowdguard }) => {
   await crowdguard();
   let raised = false;
   let emitted = 0;
@@ -773,7 +788,9 @@ test("parallel monitor separates runs and sounds once on escalation", async ({ p
         snapshot: {
           run_id: "run-" + index, policy: "fixture", frame_s: polls, window_end_s: polls,
           jpeg: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
-          zones: [{ zone_id, level, people: 12, capacity: 10, density: level === "LOW" ? 1 : 2, reasons: [] }],
+          zones: [{ zone_id, level, people: 12, capacity: index ? 15 : 10, density: level === "LOW" ? 1 : 2, reasons: [],
+            capacity_outlook: index ? { version: "capacity.v1", state: "approaching", eta_s: 1.5,
+              rising_pairs: 6, rate_per_s: 2, horizon_s: 3 } : { version: "capacity.v1", state: "at_limit" } }],
           events: level === "LOW" ? [] : [{ sequence: 1, end_s: 2, zone_id, level,
             emitted_at_ms: emitted, previous_level: "LOW", people: 11, capacity: 10,
             density: 2.35, matched_signals: ["zone_density"] }],
@@ -786,6 +803,9 @@ test("parallel monitor separates runs and sounds once on escalation", async ({ p
   await page.getByRole("link", {name:"Live", exact:true}).click();
   await expect(page.locator(".live-feed")).toHaveCount(2);
   await expect(page.locator(".live-feed").first()).toContainText("2 over");
+  await expect(page.locator(".live-feed").last()).toContainText("West · Approaching capacity");
+  await expect(page.locator(".live-feed").last()).toContainText("~1.5 s · 6/6 rising comparisons");
+  await expect(page.locator(".live-feed").first()).not.toContainText("Approaching capacity");
   await page.evaluate(() => {
     const original = AudioContext.prototype.createOscillator;
     document.body.dataset.toneStarts = "0";

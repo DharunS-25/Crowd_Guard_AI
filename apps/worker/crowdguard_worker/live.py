@@ -7,6 +7,7 @@ import time
 import cv2
 import numpy as np
 
+from crowdguard.capacity import CapacityTracker
 from crowdguard_contracts.monitor import LiveEvent, LiveSnapshot, LiveZone
 
 COLORS = {"LOW": (94, 180, 26), "MEDIUM": (45, 216, 252),
@@ -21,6 +22,7 @@ class PreviewPublisher:
         lookback = max((r.window_count - 1 for r in policy.rule_definitions), default=0)
         self.history = defaultdict(lambda: deque(maxlen=lookback))
         self.latest = {}
+        self.capacity = CapacityTracker()
         self.events = deque(maxlen=32)
         self.sequence = 0
         self.end = None
@@ -55,7 +57,7 @@ class PreviewPublisher:
         self.latest[key] = LiveZone(
             zone_id=key, level=assessment.level, reasons=[*assessment.reason_codes, *(w for w in window.data_quality.warnings if w == "NO_DETECTIONS")],
             people=values["people_count_end"], capacity=values.get("configured_capacity"),
-            density=values.get("density_people_per_m2"))
+            density=values.get("density_people_per_m2"), capacity_outlook=self.capacity.observe(window))
         if RANK.get(assessment.level, 0) > (RANK.get(previous.level, 0) if previous else 0):
             self.sequence += 1
             reading = self.latest[key]
