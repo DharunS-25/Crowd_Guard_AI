@@ -20,6 +20,7 @@ class ArtifactName(str, Enum):
     ZONE_RISK_CSV = "zone_risk.csv"
     OVERLAY_MANIFEST = "overlay_manifest.json"
     ANNOTATED_VIDEO = "annotated.mp4"
+    INCIDENT_CLIPS = "incident_clips.zip"
     MANIFEST = "manifest.json"
 
 
@@ -29,6 +30,7 @@ ARTIFACT_CONTENT_TYPES = {
     ArtifactName.ZONE_RISK_CSV: "text/csv",
     ArtifactName.OVERLAY_MANIFEST: "application/json",
     ArtifactName.ANNOTATED_VIDEO: "video/mp4",
+    ArtifactName.INCIDENT_CLIPS: "application/zip",
     ArtifactName.MANIFEST: "application/json",
 }
 
@@ -78,6 +80,7 @@ class ResultsResponse(BaseModel):
     models: List[ModelDescriptor]
     policy: PolicyInfo
     windows: List[ZoneWindowResult]
+    incident_clip_count: int = Field(default=0, ge=0)
     next_cursor: Optional[str] = None
 
 

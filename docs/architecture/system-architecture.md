@@ -291,6 +291,18 @@ All API timestamps are ISO 8601 UTC. Window times are seconds of **source-video 
 | `overlay_manifest.json` | For each frame range: the zone ID and window index drawn, level, palette token | Derived; used by UI and tests |
 | `annotated.mp4` | H.264, yuv420p, `+faststart`; zone polygons, zone label, level or unknown, window `[start–end]`, an "EXPERIMENTAL" marker | Rendered from the manifest |
 | `manifest.json` | List of artifacts with SHA-256, size, content type, schema versions | Integrity check |
+| `incident_clips.zip` | Optional annotated MP4s and `incidents.json` with run, policy, zone, time, level, signals and measurements | Private, registered with the run and included in its checksums |
+
+The worker selects increases into Caution (MEDIUM), HIGH or CRITICAL from final
+zone assessments. It keeps up to five seconds on either side of each window
+end, clipped to the source. Overlapping spans share a clip up to 20 seconds.
+At that limit the next clip can overlap to preserve context. All frame ranges
+in the incident index use an exclusive end. Times refer to the source video.
+The encoder receives the same rendered frames as the full annotated MP4.
+It does not rerun inference or store audio. The result field
+`incident_clip_count` defaults to zero for old runs. No archive is published
+when no zone escalates. The existing artifact route checks owner and run,
+then issues a short-lived download URL. The archive follows run deletion.
 
 The overlay at frame time `t` shows the assessment for the window that contains `t` (batch-review semantics; see decision D-07 in the risk document). The UI zone table, the overlay, and the CSV rows must refer to the same `(zone_id, window.index)`.
 

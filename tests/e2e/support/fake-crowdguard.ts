@@ -20,6 +20,7 @@ export interface FakeHarnessOptions {
   failureCode?: string;
   maxUploadSessions?: number;
   unknownRisk?: boolean;
+  incidentClipCount?: number;
   holdAt?: "queued" | "processing";
   firstArtifactExpires?: string;
 }
@@ -474,6 +475,7 @@ export class FakeCrowdGuardHarness {
     const windows = this.makeWindows(session);
     const result = {
       schema_version: "results.v1",
+      incident_clip_count: this.options.incidentClipCount,
       analysis_id: analysisId,
       run_id: session.run_id,
       source: { display_name: session.display_name, size_bytes: session.size_bytes, duration_s: this.durationFor(session), fps: 10, width: 320, height: 240, codec: "h264", frame_count: 30 },
@@ -524,6 +526,7 @@ export class FakeCrowdGuardHarness {
 
   private async artifactUrl(route: Route, analysisId: string, artifactName: string): Promise<void> {
     const names = new Set(["results.json", "features.csv", "zone_risk.csv", "overlay_manifest.json", "annotated.mp4", "manifest.json"]);
+    if (this.options.incidentClipCount) names.add("incident_clips.zip");
     const session = this.sessionByAnalysis(analysisId);
     if (!session || !names.has(artifactName)) return this.notFound(route);
     const key = `${analysisId}:${artifactName}`;

@@ -106,7 +106,8 @@ def _result_response(analysis_id, run_id, zone_config, window_count=3):
     )
 
 
-def _seed_completed(client, database, object_store, *, analysis_id="analysis-result", owner_id="owner-a", created_at=None):
+def _seed_completed(client, database, object_store, *, analysis_id="analysis-result", owner_id="owner-a",
+                    created_at=None, with_clips=False):
     owner = {"X-Owner-ID": owner_id}
     zones = ZoneConfigRepository(database)
     zone = zones.create(
@@ -129,7 +130,14 @@ def _seed_completed(client, database, object_store, *, analysis_id="analysis-res
         created_at=created_at,
     )
     result = _result_response(analysis_id, "run-a", zone)
-    raw = result.model_dump_json().encode("utf-8")
+    extra = []
+    if with_clips:
+        result.incident_clip_count = 1
+        key = f"analyses/{analysis_id}/runs/run-a/incident_clips.zip"
+        object_store.objects[key] = b"fixture"
+        extra.append({"name": "incident_clips.zip", "object_key": key, "content_type": "application/zip",
+                      "sha256": hashlib.sha256(b"fixture").hexdigest(), "size_bytes": 7})
+    raw = result.model_dump_json(exclude=None if with_clips else {"incident_clip_count"}).encode("utf-8")
     object_key = f"analyses/{analysis_id}/runs/run-a/results.json"
     object_store.objects[object_key] = raw
     manifest_key = f"analyses/{analysis_id}/runs/run-a/manifest.json"
@@ -139,6 +147,7 @@ def _seed_completed(client, database, object_store, *, analysis_id="analysis-res
         analysis_id=analysis_id,
         run_id="run-a",
         artifacts=[
+            *extra,
             {"name": "results.json", "object_key": object_key, "sha256": hashlib.sha256(raw).hexdigest(),
              "size_bytes": len(raw), "content_type": "application/json"},
             {"name": "manifest.json", "object_key": manifest_key, "sha256": hashlib.sha256(b"{}").hexdigest(),
@@ -318,6 +327,22 @@ def test_preview_frame_is_presigned_only_for_owned_analysis(api_environment, mon
     assert response.status_code == 200 and response.json()["analysis_id"] == analysis_id
     assert "https://s3.example.test/" in response.json()["url"]
     assert foreign.status_code == 404
+
+
+def test_incident_download_requires_owner_and_registered_archive(api_environment, monkeypatch):
+    client, database, store, _ = api_environment
+    _patch_store_io(monkeypatch, store)
+    _seed_completed(client, database, store, analysis_id="clips", with_clips=True)
+    _seed_completed(client, database, store, analysis_id="older")
+    base = "/api/v1/analyses/"
+    path = "/artifacts/incident_clips.zip"
+    assert client.get(base + "clips/results?limit=1", headers=OWNER).json()["incident_clip_count"] == 1
+    assert client.get(base + "older/results", headers=OWNER).json()["incident_clip_count"] == 0
+    assert client.get(base + "older" + path, headers=OWNER).status_code == 404
+    assert client.get(base + "clips" + path, headers={"X-Owner-ID": "owner-b"}).status_code == 404
+    link = client.get(base + "clips" + path, headers=OWNER)
+    assert link.status_code == 200 and link.json()["name"] == "incident_clips.zip"
+    assert "/analyses/clips/runs/run-a/incident_clips.zip?" in link.json()["url"]
 
 
 def test_results_are_paginated_from_registered_run_and_artifacts_are_enum_scoped(api_environment, monkeypatch):

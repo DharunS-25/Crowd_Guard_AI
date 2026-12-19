@@ -325,6 +325,17 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
           {highlights.length > 0 && (
             <details className="playback-alert-list risk-highlights">
               <summary>Risk highlights ({highlights.length}) · Highest recorded level {formatRisk(highlights[0].level, densityTiers)}</summary>
+              {(result.incident_clip_count ?? 0) > 0 && (
+                <div className="incident-download">
+                  <p>Annotated clips include up to five seconds before and after each escalation. Nearby alerts share a clip. The ZIP includes zone details and timestamps.</p>
+                  <button type="button" className="button button-quiet"
+                    disabled={downloading === "incident_clips.zip"}
+                    onClick={() => void download("incident_clips.zip")}>
+                    {downloading === "incident_clips.zip" ? "Preparing…" :
+                      `Download ${result.incident_clip_count} incident ${result.incident_clip_count === 1 ? "clip" : "clips"} (ZIP)`}
+                  </button>
+                </div>
+              )}
               <ul aria-label="Risk intervals, highest level first">
                 {highlights.map(({ zone, start, end, level }) => (
                   <li key={`${zone}:${start}`}>
@@ -498,6 +509,7 @@ function artifactLabel(name: ArtifactName): string {
     "zone_risk.csv": "Zone risk CSV",
     "overlay_manifest.json": "Overlay manifest",
     "annotated.mp4": "Annotated MP4",
+    "incident_clips.zip": "Incident clips",
     "manifest.json": "Checksums manifest",
   };
   return labels[name];

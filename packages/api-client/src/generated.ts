@@ -7,7 +7,7 @@ export interface components {
     "AnalysisStatusResponse": { "schema_version"?: string; "analysis_id" : string; "status" : components["schemas"]["AnalysisStatus"]; "stage"?: (components["schemas"]["AnalysisStage"]) | (null); "progress"?: number; "created_at" : string; "updated_at" : string; "source"?: (components["schemas"]["SourceMetadata"]) | (null); "zone_config"?: (components["schemas"]["ZoneConfigRef"]) | (null); "error"?: (components["schemas"]["ApiError"]) | (null); };
     "ApiError": { "code" : components["schemas"]["ErrorCode"]; "message" : string; "details"?: ({ [key: string]: unknown; }) | (null); };
     "ArtifactLink": { "name" : components["schemas"]["ArtifactName"]; "url" : string; "expires_at" : string; };
-    "ArtifactName": "results.json" | "features.csv" | "zone_risk.csv" | "overlay_manifest.json" | "annotated.mp4" | "manifest.json";
+    "ArtifactName": "results.json" | "features.csv" | "zone_risk.csv" | "overlay_manifest.json" | "annotated.mp4" | "incident_clips.zip" | "manifest.json";
     "AssessmentStatus": "DEMONSTRATION" | "EXPERIMENTAL" | "VALIDATED_FOR_PILOT";
     "CompleteUploadRequest": { "parts"?: (Array<components["schemas"]["CompletedPart"]>) | (null); "checksum_sha256"?: (string) | (null); };
     "CompleteUploadResponse": { "upload_id" : string; "analysis_id" : string; "state" : components["schemas"]["UploadSessionState"]; "analysis_status" : components["schemas"]["AnalysisStatus"]; };
@@ -37,7 +37,7 @@ export interface components {
     "PolicyRef": { "id" : string; "version" : string; };
     "PreviewFrameLink": { "analysis_id" : string; "url" : string; "expires_at" : string; };
     "ReasonCode": "WARMUP_INCOMPLETE" | "SEQUENCE_GAP" | "FEATURE_INVALID" | "FEATURE_STALE" | "PHYSICAL_DENSITY_UNAVAILABLE" | "SCHEMA_MISMATCH" | "MODEL_UNAVAILABLE" | "MODEL_ERROR" | "NO_FEATURE_PRODUCER_FOR_SCHEMA" | "NO_ELIGIBLE_SEVERITY_EVIDENCE" | "POLICY_THRESHOLDS_UNCONFIGURED" | "MODEL_DISAGREEMENT" | "NO_WINDOW" | "POLICY_RULE_MATCHED" | "MODEL_EVIDENCE_SELECTED";
-    "ResultsResponse": { "schema_version"?: string; "analysis_id" : string; "run_id" : string; "source" : components["schemas"]["SourceMetadata"]; "zone_config" : components["schemas"]["ZoneConfigRef"]; "feature_schema" : components["schemas"]["FeatureSchema"]; "models" : Array<components["schemas"]["ModelDescriptor"]>; "policy" : components["schemas"]["PolicyInfo"]; "windows" : Array<components["schemas"]["ZoneWindowResult"]>; "next_cursor"?: (string) | (null); };
+    "ResultsResponse": { "schema_version"?: string; "analysis_id" : string; "run_id" : string; "source" : components["schemas"]["SourceMetadata"]; "zone_config" : components["schemas"]["ZoneConfigRef"]; "feature_schema" : components["schemas"]["FeatureSchema"]; "models" : Array<components["schemas"]["ModelDescriptor"]>; "policy" : components["schemas"]["PolicyInfo"]; "windows" : Array<components["schemas"]["ZoneWindowResult"]>; "incident_clip_count"?: number; "next_cursor"?: (string) | (null); };
     "RiskLevel": "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" | "INSUFFICIENT_DATA";
     "RuleSignal": { "signal_id" : string; "status" : "OK" | "NOT_CONFIGURED" | "INSUFFICIENT_DATA"; "value"?: (number) | (null); "finding"?: (components["schemas"]["RiskLevel"]) | (null); "threshold_source"?: (string) | (null); };
     "Sampling": { "unit" : "window" | "frame"; "step" : number; };

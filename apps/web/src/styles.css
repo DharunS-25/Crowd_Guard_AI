@@ -277,6 +277,8 @@ footer { display: flex; justify-content: space-between; gap: 18px; padding: 19px
 .playback-alert-state { margin: 12px 0 0; color: #526a7b; font-size: 12px; }
 .playback-alert-state strong { margin-right: 5px; color: #815116; }
 .playback-alert-list { margin-top: 10px; font-size: 12px; }
+.incident-download { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 12px 0; }
+.incident-download p { flex: 1 1 220px; line-height: 1.5; margin: 0; }
 .playback-alert-list summary { color: var(--teal-dark); cursor: pointer; }
 .playback-alert-list ul { max-height: 180px; overflow: auto; padding: 0; margin: 6px 0 0; list-style: none; }
 .playback-alert-list button { display: flex; justify-content: space-between; gap: 10px; width: 100%; text-align: left; }

@@ -1,7 +1,9 @@
 import csv
 import hashlib
+import io
 import json
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -143,6 +145,44 @@ def test_measured_zones_publish_four_risk_bands(tmp_path, worker_context):
     annotated = tmp_path / "four-zone-example.mp4"
     annotated.write_bytes(objects[prefix+"annotated.mp4"])
     assert probe_video(annotated).frame_count == scenario.n_frames
+    assert run.results.incident_clip_count == 1
+    with zipfile.ZipFile(io.BytesIO(objects[prefix+"incident_clips.zip"])) as archive:
+        index = json.loads(archive.read("incidents.json"))
+        assert index["run_id"] == "run-bands"
+        clip, = index["clips"]
+        assert {event["level"] for event in clip["events"]} == set(levels[1:])
+        assert {event["zone_id"] for event in clip["events"]} == {z.zone_id for z in definitions[1:]}
+        assert all(event["assessment_status"] == "EXPERIMENTAL" for event in clip["events"])
+        assert all(event["density_people_per_m2"] > 0 for event in clip["events"])
+        assert clip["start_frame"] == 0 and clip["end_frame_exclusive"] == scenario.n_frames
+        video = tmp_path / "incident.mp4"
+        video.write_bytes(archive.read(clip["file"]))
+        assert probe_video(video).frame_count == scenario.n_frames
+
+
+def test_incidents_keep_context_across_clip_boundaries_and_recovery(tmp_path, worker_context):
+    scenario, _, zones = _seed_analysis(tmp_path, worker_context, frames=400)
+    changes = {6: "MEDIUM", 7: "MEDIUM", 8: "HIGH", 9: "MEDIUM",
+               15: "HIGH", 21: "HIGH", 39: "MEDIUM"}
+    model = FakeVenueRiskAdapter({}, per_window={("A", i): level for i, level in changes.items()})
+    run = run_analysis(
+        owner_id="owner-a", analysis_id="analysis-a", run_id="run-repeat",
+        analyses=worker_context["analyses"], zones=worker_context["zones"],
+        artifacts=worker_context["artifacts"], object_store=worker_context["object_store"],
+        temp_root=worker_context["temp_root"], detector=FakeDetector(scenario),
+        adapters=[model], producers=[COUNTS_PRODUCER], policy_path=POLICIES / "demo.yaml",
+        zone_config_id=zones.id, zone_config_version=zones.version,
+    )
+    assert run.results.incident_clip_count == 3
+    raw = worker_context["object_store"].objects["analyses/analysis-a/runs/run-repeat/incident_clips.zip"]
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        clips = json.loads(archive.read("incidents.json"))["clips"]
+        assert [(c["start_s"], c["end_s"]) for c in clips] == [(2, 21), (17, 27), (35, 40)]
+        assert [e["window"]["index"] for c in clips for e in c["events"]] == [6, 8, 15, 21, 39]
+        for clip in clips:
+            path = tmp_path / clip["file"]
+            path.write_bytes(archive.read(clip["file"]))
+            assert probe_video(path).frame_count == clip["end_frame_exclusive"] - clip["start_frame"]
 
 
 def test_analysis_writes_consistent_results_csv_overlay_and_video(tmp_path, worker_context, monkeypatch):
@@ -178,7 +218,8 @@ def test_analysis_writes_consistent_results_csv_overlay_and_video(tmp_path, work
         owner_id="owner-a", analysis_id="analysis-a", run_id="run-a"
     )
     assert {item["name"] for item in artifacts} == {
-        "results.json", "features.csv", "zone_risk.csv", "overlay_manifest.json", "annotated.mp4", "manifest.json"
+        "results.json", "features.csv", "zone_risk.csv", "overlay_manifest.json", "annotated.mp4", "manifest.json",
+        "incident_clips.zip",
     }
     result_doc = json.loads(worker_context["object_store"].objects[
         "analyses/analysis-a/runs/run-a/results.json"
@@ -214,7 +255,7 @@ def test_analysis_writes_consistent_results_csv_overlay_and_video(tmp_path, work
     assert risk_rows[0]["level"] == result_doc["windows"][0]["assessment"]["level"]
     manifest_items = {item["name"]: item for item in manifest_doc["artifacts"]}
     assert set(manifest_items) == {
-        "results.json", "features.csv", "zone_risk.csv", "overlay_manifest.json", "annotated.mp4"
+        "results.json", "features.csv", "zone_risk.csv", "overlay_manifest.json", "annotated.mp4", "incident_clips.zip"
     }
     for name, metadata in manifest_items.items():
         contents = worker_context["object_store"].objects[f"analyses/analysis-a/runs/run-a/{name}"]
@@ -245,6 +286,8 @@ def test_default_policy_finishes_with_insufficient_data_not_low(tmp_path, worker
     results = result.results
     assert all(item.assessment.level.value == "INSUFFICIENT_DATA" for item in results.windows)
     assert all(item.assessment.reason_codes for item in results.windows)
+    assert results.incident_clip_count == 0
+    assert not any(name.endswith(".zip") for name in worker_context["object_store"].objects)
 
 
 def test_output_upload_failure_cleans_run_prefix_and_fails_analysis(tmp_path, worker_context):

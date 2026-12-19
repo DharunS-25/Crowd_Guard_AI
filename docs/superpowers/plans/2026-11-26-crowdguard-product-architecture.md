@@ -308,3 +308,12 @@ Move `crowdguard/` to `packages/core/` and `model_training/` to `ml/training/`, 
 - [x] Score against the next usable observation and show an unchanged-count baseline.
 - [x] Link count changes to playback and export a private brief, including on older recordings.
 - [x] Verify local questions against zone and time-specific evidence.
+
+## Follow-up · Automatic incident clips
+
+Scope covers the results contract and generated API client, worker analysis and
+incident encoding, results panel, related tests and system architecture.
+
+- [x] Register an optional private ZIP with annotated MP4s and source timestamps.
+- [x] Group simultaneous zone escalations and bound recording lengths.
+- [x] Expose the download in Risk highlights and verify older runs still work.

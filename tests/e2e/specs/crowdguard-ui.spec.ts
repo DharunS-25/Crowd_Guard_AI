@@ -446,7 +446,7 @@ test("[MD-08] unknown assessments are grey and never presented as LOW", async ({
 });
 
 test("[OV-10] risk highlights merge consecutive intervals, rank by level and seek the selected zone", async ({ page, crowdguard }) => {
-  await crowdguard();
+  const harness = await crowdguard({ incidentClipCount: 1 });
   await uploadAndReady(page);
   await startAnalysis(page, ["ZoneC", "ZoneB", "ZoneA"]);
   const video = page.locator("#annotated-video");
@@ -454,6 +454,11 @@ test("[OV-10] risk highlights merge consecutive intervals, rank by level and see
   await video.evaluate((element: HTMLVideoElement) => { element.currentTime = 1.2; });
   await expect(page.locator(".video-caption")).toContainText("1.2s");
   await page.getByText("Risk highlights (2) · Highest recorded level HIGH").click();
+  expect(harness.artifactRequestCount(harness.latestAnalysisId!, "incident_clips.zip")).toBe(0);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download 1 incident clip (ZIP)" }).click();
+  expect((await download).suggestedFilename()).toContain("incident_clips.zip");
+  expect(harness.artifactRequestCount(harness.latestAnalysisId!, "incident_clips.zip")).toBe(1);
   const highlights = page.getByRole("list", { name: "Risk intervals, highest level first" }).getByRole("button");
   await expect(highlights).toHaveCount(2);
   await expect(highlights.first()).toContainText("ZoneA");
@@ -598,6 +603,7 @@ test("[DL-01] all six analysis artifacts download from fresh links", async ({ pa
   const harness = await crowdguard();
   await uploadAndReady(page);
   await startAnalysis(page);
+  await expect(page.locator(".incident-download")).toHaveCount(0);
   await page.getByText("Downloads and analysis details", { exact: true }).click();
   for (const [label, artifact] of [
     ["Results JSON", "results.json"],

@@ -38,6 +38,7 @@ from crowdguard_platform.storage.object_store import ObjectStore
 
 from .artifacts import artifact_metadata, write_manifest
 from .control import CheckGate
+from .incidents import incident_archive, plan_clips
 
 
 class AnalysisFailure(RuntimeError):
@@ -294,7 +295,6 @@ def run_analysis(
             )
 
             result_path = work / ArtifactName.RESULTS_JSON.value
-            result_path.write_text(response.model_dump_json(indent=2) + "\n", encoding="utf-8")
             feature_path = work / ArtifactName.FEATURES_CSV.value
             _write_features_csv(feature_path, response)
             risk_path = work / ArtifactName.ZONE_RISK_CSV.value
@@ -318,26 +318,34 @@ def run_analysis(
 
             begin_stage("encode")
             video_path = work / ArtifactName.ANNOTATED_VIDEO.value
-            _encode_overlay(
-                source_path,
-                video_path,
-                processing,
-                overlay,
-                check_control=check_control,
-                progress=lambda done, total: _set_stage(
-                    analyses, owner_id, analysis_id, "encode", 0.78 + 0.15 * done / total
-                ),
-            )
-
+            archive_path = work / ArtifactName.INCIDENT_CLIPS.value
+            clips = plan_clips(response, overlay)
+            with incident_archive(archive_path, clips, response, overlay.fps) as record_frame:
+                _encode_overlay(
+                    source_path,
+                    video_path,
+                    processing,
+                    overlay,
+                    record_frame=record_frame,
+                    check_control=check_control,
+                    progress=lambda done, total: _set_stage(
+                        analyses, owner_id, analysis_id, "encode", 0.78 + 0.15 * done / total
+                    ),
+                )
+            response.incident_clip_count = len(clips)
+            result_path.write_text(response.model_dump_json(indent=2) + "\n", encoding="utf-8")
+            output_files = [
+                (ArtifactName.RESULTS_JSON.value, result_path),
+                (ArtifactName.FEATURES_CSV.value, feature_path),
+                (ArtifactName.ZONE_RISK_CSV.value, risk_path),
+                (ArtifactName.OVERLAY_MANIFEST.value, overlay_path),
+                (ArtifactName.ANNOTATED_VIDEO.value, video_path),
+            ]
+            if clips:
+                output_files.append((ArtifactName.INCIDENT_CLIPS.value, archive_path))
             manifest_inputs = [
                 artifact_metadata(name, path, ARTIFACT_CONTENT_TYPES[ArtifactName(name)])
-                for name, path in (
-                    (ArtifactName.RESULTS_JSON.value, result_path),
-                    (ArtifactName.FEATURES_CSV.value, feature_path),
-                    (ArtifactName.ZONE_RISK_CSV.value, risk_path),
-                    (ArtifactName.OVERLAY_MANIFEST.value, overlay_path),
-                    (ArtifactName.ANNOTATED_VIDEO.value, video_path),
-                )
+                for name, path in output_files
             ]
             manifest_path = work / ArtifactName.MANIFEST.value
             monitor.check(work)
@@ -357,14 +365,7 @@ def run_analysis(
             )
 
             begin_stage("upload_outputs")
-            output_files = [
-                (ArtifactName.RESULTS_JSON.value, result_path),
-                (ArtifactName.FEATURES_CSV.value, feature_path),
-                (ArtifactName.ZONE_RISK_CSV.value, risk_path),
-                (ArtifactName.OVERLAY_MANIFEST.value, overlay_path),
-                (ArtifactName.ANNOTATED_VIDEO.value, video_path),
-                (ArtifactName.MANIFEST.value, manifest_path),
-            ]
+            output_files.append((ArtifactName.MANIFEST.value, manifest_path))
             registered = []
             try:
                 for name, path in output_files:
@@ -525,7 +526,8 @@ def _write_risk_csv(path: Path, response: ResultsResponse) -> None:
             writer.writerow(row)
 
 
-def _encode_overlay(source_path: Path, output_path: Path, processing, manifest, *, check_control: Callable[[], bool], progress=None) -> None:
+def _encode_overlay(source_path: Path, output_path: Path, processing, manifest, *,
+                    check_control: Callable[[], bool], progress=None, record_frame=None) -> None:
     capture = cv2.VideoCapture(str(source_path))
     if not capture.isOpened():
         capture.release()
@@ -559,7 +561,10 @@ def _encode_overlay(source_path: Path, output_path: Path, processing, manifest, 
                 frame = cv2.resize(frame, (processing.meta.width, processing.meta.height), interpolation=cv2.INTER_LINEAR)
             tracks = processing.frame_tracks[frame_index] if frame_index < len(processing.frame_tracks) else ()
             rendered = renderer.render(frame, frame_index=frame_index, tracks=tracks)
-            encoder.send(np.ascontiguousarray(rendered))
+            rendered = np.ascontiguousarray(rendered)
+            encoder.send(rendered)
+            if record_frame is not None:
+                record_frame(frame_index, rendered)
             if progress is not None and updates.due(force=frame_index + 1 == total):
                 progress(frame_index + 1, total)
         encoder.close()
