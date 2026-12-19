@@ -1,6 +1,6 @@
 # S3 direct-upload design
 
-**Status:** [Proposed] Accepted direction for the MVP. Nothing here is implemented yet. Parent: [system-architecture.md](system-architecture.md).
+**Status:** [Proposed] Accepted direction for the MVP. The persistence layer is implemented; the S3 upload flow is still proposed. Parent: [system-architecture.md](system-architecture.md).
 
 ## 1. Decision
 
@@ -30,7 +30,30 @@ Verify each item against current AWS documentation in plan Task 0.2 (spike) befo
 | The browser can read `ETag` from a cross-origin PUT response only if CORS `ExposeHeaders` includes `ETag`. | CORS config. |
 | A presigned URL acts with the signer's permissions, and expires at the earlier of its `X-Amz-Expires` and the signing credentials' expiry. | IAM scope and renewal. |
 
-Spike questions (Task 0.2): how to presign `UploadPart` so the browser's `x-amz-checksum-sha256` header is required and signed; which checksum type (composite or full-object) fits SHA-256 for multipart; how `HeadObject` with `ChecksumMode=ENABLED` reports multipart checksums; and whether the chosen S3-compatible test endpoint (MinIO or moto server) behaves the same for checksums and CORS. Record the answers in this document before Task 5.
+### 2.1 Verification record (2026-11-27)
+
+The AWS facts above were checked against the current [multipart upload overview](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpuoverview.html), [integrity and checksum guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity-upload.html), [UploadPart API](https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPart.html), [CompleteMultipartUpload API](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html), [HeadObject API](https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html), [ListParts API](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListParts.html), [presigned URL guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html), and [S3 CORS guide](https://docs.aws.amazon.com/AmazonS3/latest/userguide/cors.html).
+
+The most important checksum constraint is that **SHA-256 multipart uploads use composite checksums; S3 does not support a full-object SHA-256 checksum type for multipart uploads**. Create the multipart upload with `ChecksumAlgorithm=SHA256` and `ChecksumType=COMPOSITE`; sign the `x-amz-checksum-sha256` header into each presigned part URL; include each server-verified part checksum with its part number and ETag in `CompleteMultipartUpload`. `HeadObject(ChecksumMode="ENABLED")` can return the multipart checksum and `ChecksumType`, but its SHA-256 value is derived from part checksums and is not `SHA256(all_video_bytes)`. Compare it only against the expected composite checksum. For a single `PutObject`, the SHA-256 checksum is the full-object checksum.
+
+If the browser supplies `CompleteUploadRequest.checksum_sha256`, treat it as an **expected whole-source digest**. Persist it as `expected_source_sha256`; for multipart, verify it while the worker streams the completed source object to its local temporary file. Do not pass that whole-file digest as S3's multipart SHA-256 checksum. The existing per-part checksums remain the S3-verified upload-integrity check.
+
+**Local moto-server spike:** boto3 1.44.12 and moto 5.2.6. The server accepted bucket CORS configuration and its preflight response exposed `ETag` and `x-amz-checksum-sha256`; `ListParts(MaxParts=1)` paginated two parts correctly; botocore's generated presigned `UploadPart` URL included `host;x-amz-checksum-sha256` in `X-Amz-SignedHeaders`; and an aborted upload returned `NoSuchUpload` on confirmation. These are observations about moto, not proof of AWS parity.
+
+Moto 5.2.6 did **not** validate a deliberately wrong part SHA-256, did not echo or return the part SHA-256 values, and accepted a request after its one-second presigned URL expiry. Checksum-based completion and `HeadObject` checksum results therefore could not be exercised against moto. The AWS SDK should still be used for `CompleteMultipartUpload` because it detects an embedded error in an HTTP 200 response. The in-flight-abort race and AWS IAM/CORS/checksum behavior remain unverified against a sandbox AWS bucket.
+
+| Behavior | AWS documentation / design result | moto-server result |
+|---|---|---|
+| Multipart SHA-256 | Composite only; include per-part checksums in completion; part numbers start at 1 and are consecutive when checksums are used | Not implemented reliably: no checksum echo/list values; bad checksum accepted |
+| Head checksum | Request `ChecksumMode=ENABLED`; multipart SHA-256 may be a composite value, not a whole-file digest | Not verified because moto omitted checksums |
+| Presigned checksum header | SigV4 URL must sign the checksum header | botocore URL listed `host;x-amz-checksum-sha256` in signed headers |
+| CORS / `ETag` | Expose response headers needed by the browser | Preflight returned allowed origin and both exposed headers |
+| `ListParts` pagination | Follow `NextPartNumberMarker` until `IsTruncated` is false | Two one-part pages returned correctly |
+| Expired URL | URL expires at configured expiry or signing credential expiry, whichever comes first | **Gap:** expired one-second URL still returned HTTP 200 |
+| Abort confirmation | In-flight parts can finish after abort; wait for client requests and verify with `ListParts` | Aborted upload returned `NoSuchUpload`; race not simulated |
+| Repeat completion / HTTP 200 error body | `NoSuchUpload` after success must reconcile with `HeadObject`; AWS SDK handles embedded 200 errors | Not verified with checksums; local emulator is not a parity source |
+
+The design keeps the provisional choice of **moto** for fast deterministic tests, but tests must not claim coverage of signature expiry or checksum enforcement. Those require a real AWS sandbox test before production use.
 
 ## 3. Strategy and defaults (all configurable)
 
@@ -44,7 +67,7 @@ Spike questions (Task 0.2): how to presign `UploadPart` so the browser's `x-amz-
 | `UPLOAD_MAX_BYTES` | open decision D-12 | Validated against the declared size at create **and** the actual size at complete. |
 | `UPLOAD_MAX_DURATION_S` | open decision D-12 | Validated by the probe. |
 | `UPLOAD_ALLOWED_CONTAINERS` | MP4, MOV, AVI (from the current README); open decision D-12 | Enforced by the probe, not by extension. |
-| Checksum algorithm | SHA-256 per part (WebCrypto `crypto.subtle.digest`) | Pending the spike. CRC32C needs a JS library. |
+| Checksum algorithm | SHA-256 per part (WebCrypto `crypto.subtle.digest`), multipart checksum type `COMPOSITE` | S3 validates each uploaded part; the object-level SHA-256 is composite, not the full-file digest. |
 | Part retries | 4 attempts, exponential backoff with jitter | Retry only the failed part. |
 | Lifecycle abort-incomplete | 1 day | Must be at least `UPLOAD_SESSION_TTL_S`. |
 
@@ -89,7 +112,7 @@ Verification (all must pass):
 3. `ListParts` across all pages: part numbers are exactly `1..part_count`, consecutive with no gaps, and each part's size is as expected.
 4. The client's list matches S3's list on part number, ETag, and checksum. A mismatch returns `UPLOAD_PART_MISMATCH` with the part numbers to re-upload, and the state goes back to `uploading`.
 5. `CompleteMultipartUpload` with the **server's** part list. Check the response body for an embedded error.
-6. `HeadObject`: the size equals the declared size and is ≤ max. The checksum is present and as expected.
+6. `HeadObject(ChecksumMode="ENABLED")`: the size equals the declared size and is ≤ max. For multipart, verify the checksum algorithm/type and the expected composite checksum; do not compare it to the whole-file SHA-256. If the client supplied a whole-source SHA-256, persist it and verify it during the worker's source download. For single-part upload, compare the full-object checksum here.
 7. In one transaction: session `uploaded`, analysis `validating`, enqueue a `validate_upload` job, write an audit record.
 
 On failure in steps 3–6, the session returns to `uploading` (retryable) or moves to `failed` (non-retryable, e.g. size over limit). After a terminal failure the object is deleted.
@@ -138,7 +161,7 @@ A periodic sweeper aborts expired sessions. The S3 lifecycle rule is the backsto
 | Public access | Block Public Access on the bucket and account. No public ACLs or policies. |
 | Transport | Bucket policy denies `aws:SecureTransport = false`. |
 | Encryption | Default encryption (SSE-S3 or SSE-KMS; decision D-13). The KMS key policy must allow the API signer and the worker. |
-| CORS | `AllowedOrigins`: the exact app origin(s) per environment, never `*`. `AllowedMethods`: `PUT` (upload), `GET`/`HEAD` (presigned playback and download). `AllowedHeaders`: `content-type`, `x-amz-checksum-*`, and other headers the presign requires. `ExposeHeaders`: `ETag`. A short `MaxAgeSeconds`. |
+| CORS | `AllowedOrigins`: the exact app origin(s) per environment, never `*`. `AllowedMethods`: `PUT` (upload), `GET`/`HEAD` (presigned playback and download). `AllowedHeaders`: exact `content-type` and `x-amz-checksum-sha256` headers required by the current signer. Exact names keep browser preflight behavior consistent across S3-compatible test endpoints. `ExposeHeaders`: `ETag`. A short `MaxAgeSeconds`. |
 | API signer role | `s3:PutObject` and `s3:AbortMultipartUpload` on `uploads/*`. `s3:ListMultipartUploadParts` on `uploads/*`. `s3:GetObject` on `uploads/*` (HeadObject) and on `analyses/*` (presigned downloads). `s3:DeleteObject` on `uploads/*` and `analyses/*` (rejection and retention deletes). Nothing else. |
 | Worker role | `s3:GetObject` on `uploads/*`. `s3:PutObject` and `s3:DeleteObject` on `analyses/*`. No presigning. |
 | Lifecycle | `AbortIncompleteMultipartUpload` after 1 day (bucket-wide). Expiration on `uploads/` and `analyses/` matching the retention decision D-11. |

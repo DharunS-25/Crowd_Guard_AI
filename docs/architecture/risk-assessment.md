@@ -97,6 +97,29 @@ The orchestrator builds a `FeatureSequence` per `(analysis_id, camera_id, zone_i
   - running them on zone crops instead of whole frames is an unvalidated domain shift (D-06). Until a parity-tested feature producer exists, their evidence is `SKIPPED_INELIGIBLE` with reason `NO_FEATURE_PRODUCER_FOR_SCHEMA`;
   - `outputs/metrics/recommendation.txt` ("Recommend LSTM for deployment") compares two experiments. It is not deployment approval.
 
+## Experimental count direction forecast
+
+The default worker also produces `crowdguard-count-trend` evidence in the
+`count_direction_v1` label space. Its implementation file is hashed as the
+model artifact. It uses no external checkpoint. For each camera and zone it
+converts six end counts into five signed changes. A first-order Markov model
+counts successors of the latest direction, using one prior observation
+distributed according to the add-one-smoothed frequencies of all five changes.
+Its uncalibrated output estimates rising, unchanged or falling tracked counts
+in the following frame-aligned interval. The entire fit uses only past and
+present windows. There is no state shared across clips.
+
+Warm-up, invalid counts, gaps, missed frames, missing detections and fallback
+timing prevent a forecast. A measured floor area is unnecessary for this
+count-only model. Evidence is experimental and ineligible for severity.
+The worker excludes it from policy inputs, including unknown-reason selection.
+
+Review pairs each direction estimate with the immediately following usable
+window in the same analysis, run, camera and zone. Tied scores, missing targets
+and invalid observations receive no credit or penalty. The unchanged-count
+baseline is scored on identical pairs. These are detector self-comparisons,
+with no independently verified person counts or incident labels.
+
 ## 6. Fusion and decision policy
 
 The fusion stage (`crowdguard/risk/`, proposed) is separate from every model adapter.

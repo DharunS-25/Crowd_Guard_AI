@@ -72,7 +72,7 @@ def test_window_start_before_end():
 
 def test_unknown_enum_values_rejected():
     with pytest.raises(ValidationError):
-        ZoneRiskAssessment(level="CRITICAL", assessment_status="EXPERIMENTAL", reason_codes=[], policy=POLICY)
+        ZoneRiskAssessment(level="UNKNOWN_LEVEL", assessment_status="EXPERIMENTAL", reason_codes=[], policy=POLICY)
     with pytest.raises(ValueError):
         ErrorCode("NOT_A_CODE")
 
@@ -152,7 +152,7 @@ def test_zone_window_features_schema_constant():
 
 
 def test_assessment_and_evidence_modules_export_enums():
-    assert {e.value for e in RiskLevel} == {"LOW", "MEDIUM", "HIGH", "INSUFFICIENT_DATA"}
+    assert {e.value for e in RiskLevel} == {"LOW", "MEDIUM", "HIGH", "CRITICAL", "INSUFFICIENT_DATA"}
     assert InferenceStatus.SKIPPED_INELIGIBLE.value == "SKIPPED_INELIGIBLE"
     assert assessment.ReasonCode.NO_ELIGIBLE_SEVERITY_EVIDENCE
     assert evidence.ModelDescriptor

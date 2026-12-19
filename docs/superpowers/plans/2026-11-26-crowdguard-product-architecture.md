@@ -292,3 +292,19 @@ Move `crowdguard/` to `packages/core/` and `model_training/` to `ml/training/`, 
 | Downloads with timestamps, evidence, quality | architecture §7.3 | Tasks 6, 7 |
 | Evacuation seam only | architecture §11.2 | Phase 6 (no MVP work) |
 | Preserve Streamlit and CLI | Global constraints | Task 0.3 regression check, Task 2 golden test |
+
+
+## Follow-up · Parallel monitoring
+
+- [x] Add an owner-scoped transient snapshot contract, migration and generated client.
+- [x] Emit sampled previews and provisional policy decisions from the worker.
+- [x] Display multiple runs, occupancy and opt-in escalation tones under #live.
+- [x] Verify concurrent synthetic jobs, owner isolation, cleanup and browser alerts.
+- [ ] Benchmark simultaneous full YOLO runs on representative venue footage.
+
+## Follow-up · Automated video review
+
+- [x] Bound adapter history and publish causal count-direction evidence outside severity fusion.
+- [x] Score against the next usable observation and show an unchanged-count baseline.
+- [x] Link count changes to playback and export a private brief, including on older recordings.
+- [x] Verify local questions against zone and time-specific evidence.

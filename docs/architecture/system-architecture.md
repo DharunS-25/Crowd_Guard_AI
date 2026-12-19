@@ -361,3 +361,107 @@ Not part of the MVP. The architecture keeps a seam for it but builds nothing.
 - **Future output:** a ranked route or flow **recommendation** with assumptions, input versions, and uncertainty, with status `DRAFT_FOR_HUMAN_REVIEW`. A responsible human reviews and acts on it.
 - **Validation before any use:** simulation against venue scenarios, expert review with venue safety staff, and a documented failure analysis.
 - **Prohibited in this and the next phases:** autonomous evacuation instructions, public-facing alerts, signage or PA control, or any automated dispatch.
+
+
+## [Current] Parallel batch monitor
+
+Each local worker owns one video at a time. The ordered processing pass emits
+frames and complete feature windows to an optional preview callback. The worker
+uses the bound policy and per-zone history with no final adapter evidence.
+The output is provisional. The normal fusion and artifact publication path
+remains authoritative. No camera streams or cross-video tracking are involved.
+
+GET /api/v1/monitor returns up to four processing jobs and the queued count
+for the operator. SQLite stores one JPEG (long edge up to 640 pixels) and the
+last 32 escalation events per active job. A write requires the current
+owner, job, attempt and unexpired lease. Expired previews are hidden. Status
+and attempt triggers remove snapshots on release, retry or termination.
+These database files and WAL can contain sensitive imagery. Protect them
+like uploaded footage. HTTP responses use private, no-store caching.
+
+The UI polls every 1.5 seconds after each response and groups audible alerts
+per poll. This is best-effort monitoring for recorded uploads. A slow tab or
+a run that finishes between polls can miss events. No external dispatch.
+
+## [Current] Experimental indoor detection
+
+The optional indoor mode runs one near-square view or two overlapping crops
+along the long axis. OpenCV executes a SHA-256-pinned CrowdHuman YOLOv11
+ONNX export. Only class 0 person boxes enter global suppression and ByteTrack.
+Class 1 head coordinates are excluded because the zone assignment requires
+a ground contact estimate. No full-body location is fabricated from a head.
+The run manifest records the detector revision and model hash. Existing
+risk rules and area provenance requirements remain in force. This path
+targets indoor camera feasibility testing. It has no venue safety validation.
+
+## [Current] Indoor acceleration and offline forecasting
+
+DirectML is an optional indoor backend. A worker checks the model digest,
+loads the requested device, warms the network, and reuses one session across
+jobs. Each run owns a new tracker. Only a single inference can use the
+session at a time. The worker can infer the next frame while tracking the
+previous frame, with ordered delivery and shutdown on cancellation.
+CPU mode and interactive frame callbacks retain serial processing.
+The separate training script forecasts the next density observation
+and never supplies live severity evidence. See the
+[benchmark and limitations](../testing/indoor-gpu-benchmark.md).
+
+## [Current] Automated review of changes in zone counts
+
+After tracking, the default worker fits a separate experimental count-direction
+model for each zone using six consecutive observations. It runs on the CPU
+from existing measurements, without decoding the video again or downloading
+weights. Explicit adapter lists still select the caller's pipeline, including
+an empty list. Each adapter receives at most its declared history length.
+
+The worker records the model descriptor in the existing results contract and
+publishes per-window evidence in JSON and the model columns of the risk CSV.
+The policy, video overlay, live monitor and alarm inputs exclude this forecast.
+The [model notes](risk-assessment.md#experimental-count-direction-forecast)
+describe the target, exclusions and scoring.
+
+Video review computes the largest positive count change per zone and the
+highest reliable end-of-window count. The operator can seek to those moments
+or download a plain-text brief built locally from the complete result. It
+contains the source display name, analysis and run identifiers, policy,
+recorded highlights, exclusions and available forecast scores. The brief
+contains no media links. Treat it as private analysis data.
+Old analyses retain their original evidence and support the count summary
+without rerunning detection.
+
+**Ask this video** searches the loaded windows with local pattern matching.
+Supported questions cover the peak tracked count, largest increase, first
+observed venue-limit exceedance, first or last tier, longest elevated
+interval, or one zone at a specified video time. Quote a zone identifier to
+select it exactly. A matching answer links back to the stored interval,
+with an inclusive start and exclusive end. Counts refer to the interval end.
+The search sends no prompt to a remote service, runs no additional detector
+and makes no determination about the cause or safety of a scene.
+
+## [Current] In-session escalation alerts
+
+The worker emits an event when a zone enters Caution or rises to High or
+Critical, including a first observation at any of those levels. A sustained
+level produces one event. Each event captures its own previous and current
+tiers, zone, video interval end, count, density, optional venue limit, matching
+rule IDs and worker timestamp. The owner-scoped monitor response includes
+the API clock on each active snapshot to estimate event age independently of
+the browser clock. Older snapshots without these optional fields still render.
+
+The dashboard polls at a nominal 500 ms cadence while the Live monitor is
+open, the current analysis is active on Analyze, or an alert channel is
+enabled. It uses one request at a time. It deduplicates by analysis, run and
+sequence. Simultaneous escalations share a two-tone buzz, with the most
+severe first in the visual summary. Sound requires a user gesture. A local
+English browser voice can optionally read zone and tier. Desktop messages
+require permission and may expose video names, zones and measurements on
+the operator's device. No messages go to third-party services.
+
+The 1–2 second delivery target starts at worker assessment. It excludes
+decoding, tracking and the measurement window. Background throttling,
+network delays and OS notification settings can delay or suppress alerts.
+This is a transient monitor for uploaded recordings. Only the most recent
+32 events per active run are retained. Events over ten seconds old stay
+in recent history without a new buzz. Completion or cancellation clears the
+server snapshot, so an event between polls can be missed. There is no
+durable dispatch, unattended monitoring, or real-time camera guarantee.

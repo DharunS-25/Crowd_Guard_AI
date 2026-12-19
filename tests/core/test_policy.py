@@ -3,11 +3,13 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
 from crowdguard.models.orchestrator import Orchestrator
 from crowdguard.risk.policy import DEFAULT_POLICY_PATH, DecisionPolicy, PolicyError
 from crowdguard_contracts.assessment import AssessmentStatus, ReasonCode, RiskLevel
 from crowdguard_contracts.errors import ErrorCode
+from crowdguard_contracts.features import FeatureSchema, ZoneWindowFeatures
 from tests.fixtures.models.fakes import (
     COUNTS_PRODUCER,
     FakeBinaryAnomalyAdapter,
@@ -38,15 +40,14 @@ def test_demo_policy_yields_expected_levels_after_warmup():
     assert ReasonCode.WARMUP_INCOMPLETE in first.reason_codes
 
 
-def test_default_policy_without_models_is_insufficient_everywhere():
+def test_default_policy_without_physical_density_is_insufficient_everywhere():
     out = _assess(DecisionPolicy.load(DEFAULT_POLICY_PATH), [], make_windows())
     for result in out.values():
         a = result.assessment
         assert a.level is RiskLevel.INSUFFICIENT_DATA
-        assert ReasonCode.NO_ELIGIBLE_SEVERITY_EVIDENCE in a.reason_codes
-        assert ReasonCode.POLICY_THRESHOLDS_UNCONFIGURED in a.reason_codes
+        assert "PHYSICAL_DENSITY_UNAVAILABLE" in a.reason_codes
         assert a.assessment_status is AssessmentStatus.EXPERIMENTAL
-        assert {s.status for s in result.rule_signals} == {"NOT_CONFIGURED"}
+        assert result.rule_signals[0].status == "INSUFFICIENT_DATA"
 
 
 def test_binary_anomaly_evidence_never_changes_the_level():
@@ -113,5 +114,99 @@ def test_thresholds_without_source_fail_to_load(tmp_path):
 
 def test_policy_identity_and_hash():
     policy = DecisionPolicy.load(DEFAULT_POLICY_PATH)
-    assert policy.ref.id == "crowdguard-default" and policy.ref.version == "0.1.0"
+    assert policy.ref.id == "crowdguard-default" and policy.ref.version == "0.2.0"
     assert len(policy.sha256) == 64
+
+
+def test_temporal_delta_uses_ordered_windows_from_the_same_zone(tmp_path):
+    path = tmp_path / "temporal.yaml"
+    path.write_text((POLICIES / "demo_temporal.yaml").read_text().replace("aggregation: mean", "aggregation: delta"))
+    policy = DecisionPolicy.load(path)
+    first, other_zone, second, *_ = make_windows(
+        zones=("A", "B"), override={("A", 1): {"people_count_avg": 3.0}}
+    )
+    assert ReasonCode.WARMUP_INCOMPLETE in policy.assess(first, []).assessment.reason_codes
+    assert ReasonCode.SEQUENCE_GAP in policy.assess(second, [], history=[other_zone]).assessment.reason_codes
+    decision = policy.assess(second, [], history=[first])
+    assert decision.assessment.level is RiskLevel.HIGH
+    assert decision.rule_signals[0].value == 2.0
+    invalid = make_windows(zones=("A",), invalid=[("A", 0)])[0]
+    assert ReasonCode.FEATURE_INVALID in policy.assess(second, [], history=[invalid]).assessment.reason_codes
+
+
+def test_non_demo_temporal_policy_requires_named_approver(tmp_path):
+    path = tmp_path / "unapproved.yaml"
+    path.write_text((POLICIES / "demo_temporal.yaml").read_text().replace("DEMONSTRATION", "EXPERIMENTAL"))
+    with pytest.raises(PolicyError, match="named approver"):
+        DecisionPolicy.load(path)
+
+
+def _density_window(density, *, warnings=(), **cues):
+    original = make_windows(zones=("A",), n=1)[0]
+    values = {**original.values, "density_people_per_m2": density, **cues}
+    schema = FeatureSchema(id="zone_window_features", version="2.0.0", columns=list(values))
+    return ZoneWindowFeatures(
+        camera_id=original.camera_id, zone_id=original.zone_id, window=original.window,
+        feature_schema=schema, values=values,
+        data_quality=original.data_quality.model_copy(update={"warnings": list(warnings)}),
+    )
+
+
+@pytest.mark.parametrize(("density", "level"), [
+    (0, "LOW"), (1.9999, "LOW"), (2, "MEDIUM"), (3.4999, "MEDIUM"),
+    (3.5, "HIGH"), (5, "HIGH"), (5.0001, "CRITICAL"),
+])
+def test_supplied_density_band_boundaries(density, level):
+    decision = DecisionPolicy.load(DEFAULT_POLICY_PATH).assess(_density_window(density), [])
+    assert decision.assessment.level == level
+    assert decision.assessment.assessment_status is AssessmentStatus.EXPERIMENTAL
+    assert decision.rule_signals[0].value == density
+    assert decision.rule_signals[0].threshold_source
+
+
+@pytest.mark.parametrize("density", [None, -0.01, float("inf"), float("nan"), "unknown"])
+def test_unavailable_or_invalid_density_is_explained(density):
+    decision = DecisionPolicy.load(DEFAULT_POLICY_PATH).assess(_density_window(density), [])
+    assert decision.assessment.level is RiskLevel.INSUFFICIENT_DATA
+    assert "PHYSICAL_DENSITY_UNAVAILABLE" in decision.assessment.reason_codes
+
+
+def test_no_detections_cannot_produce_low_from_zero_density():
+    window = _density_window(0, warnings=["NO_DETECTIONS"])
+    decision = DecisionPolicy.load(DEFAULT_POLICY_PATH).assess(window, [])
+    assert decision.assessment.level is RiskLevel.INSUFFICIENT_DATA
+    assert ReasonCode.FEATURE_INVALID in decision.assessment.reason_codes
+    assert decision.rule_signals[0].status == "INSUFFICIENT_DATA"
+
+
+def _optional_policy(tmp_path, **updates):
+    config = yaml.safe_load(DEFAULT_POLICY_PATH.read_bytes())
+    cue = next(rule for rule in config["rule_signals"] if rule["feature"] == "speed_change_px_per_s")
+    cue.update(thresholds={"MEDIUM": -2, "HIGH": -4}, threshold_source="Synthetic fixture")
+    cue.update(updates)
+    config["assessment_status"] = "DEMONSTRATION"
+    path = tmp_path / "optional.yaml"
+    path.write_text(yaml.safe_dump(config))
+    return DecisionPolicy.load(path)
+
+
+def test_sourced_slowdown_escalates_only_an_available_density(tmp_path):
+    policy = _optional_policy(tmp_path)
+    assert policy.assess(_density_window(1, speed_change_px_per_s=-4), []).assessment.level == "HIGH"
+    assert policy.assess(_density_window(1, speed_change_px_per_s=4), []).assessment.level == "LOW"
+    assert policy.assess(_density_window(None, speed_change_px_per_s=-4), []).assessment.level == "INSUFFICIENT_DATA"
+    assert policy.assess(_density_window(6, speed_change_px_per_s=-4), []).assessment.level == "CRITICAL"
+
+
+def test_optional_cue_warmup_or_missing_value_preserves_density(tmp_path):
+    policy = _optional_policy(tmp_path, aggregation="mean", window_count=2)
+    decision = policy.assess(_density_window(4), [])
+    assert decision.assessment.level is RiskLevel.HIGH
+    assert next(s for s in decision.rule_signals if s.signal_id == "slowdown").status == "INSUFFICIENT_DATA"
+
+
+def test_optional_cues_require_a_source_and_a_measured_feature(tmp_path):
+    with pytest.raises(PolicyError, match="source"):
+        _optional_policy(tmp_path, threshold_source=None)
+    with pytest.raises(PolicyError, match="numeric"):
+        _optional_policy(tmp_path, feature="fall_detected")

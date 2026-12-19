@@ -154,3 +154,12 @@ Other rulings:
 1. Write the Task 3 modules listed in §3 until `pytest tests/core/test_adapters.py tests/core/test_policy.py tests/core/test_overlay.py` passes. The tests define the expected behavior.
 2. Continue with Task 4 (SQLite repositories in `packages/platform`), then Task 5 (upload API with moto), Task 6 (worker), Task 7 (results API), Task 8 (React UI), Task 9 (E2E), and Task 10 (S3 templates).
 3. Owed checks: a real-environment smoke run of the CLI and Streamlit with `ultralytics` installed, and the Task 0.2 S3 spike against a sandbox AWS bucket.
+
+## 9. Zone preview optimization — 2026-12-04
+
+This dated update supersedes the historical Task 6 state above for these changes only.
+
+- Preview preparation still downloads and checksums the source and scans the entire video before marking it ready. The probe uses OpenCV `grab()` for all frames and `retrieve()` only for the first preview, avoiding repeated BGR array conversion and copies. It retains signature, codec, resolution, FPS and decoded-frame duration checks; metadata frame counts remain untrusted.
+- Validation reports download, checksum, probe and preview stages; probe status refreshes at most every two seconds plus start/end. Its heartbeat deliberately does not infer percent completion from a duration limit. Completion logs include timings for each stage.
+- Verification: `.venv/Scripts/python.exe -m pytest apps/worker/tests -q` — **34 passed**. Regression coverage checks exact preview pixels, complete frame scanning, bounded progress updates and validation stages.
+- Local full-file comparison: 634 frames using the previous `read()` loop took **4.50 s**, versus **2.29 s** for the optimized probe (1.97×). This measures local decoding, not S3 transfers or total upload latency. The latest actual validation job was already ready and took about 23 seconds before the change; no claim of a measured end-to-end improvement on a new upload yet.

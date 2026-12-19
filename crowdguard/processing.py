@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Protocol, Sequence, Tuple, Union
@@ -19,7 +19,7 @@ import cv2
 import numpy as np
 
 from crowdguard_contracts.assessment import WarningCode
-from crowdguard_contracts.features import DataQuality, DataQualityState, Window, ZoneWindowFeatures
+from crowdguard_contracts.features import ZONE_WINDOW_FEATURES_V2, DataQuality, DataQualityState, Window, ZoneWindowFeatures
 
 from .feature_schema import legacy_row_to_values, schema
 
@@ -43,6 +43,9 @@ CSV_COLUMNS = [
 
 DEFAULT_FLOW_LINE = ((0.5, 0.72), (0.5, 0.98))
 UNASSIGNED = "UNASSIGNED"
+OCTANTS = ("E", "NE", "N", "NW", "W", "SW", "S", "SE")
+# Image-space tolerance for classifying near-zero tracked motion in V2.
+STATIC_TOLERANCE_PX_PER_S = 2.0
 
 
 # ============================================================ geometry helpers (moved from main.py, unchanged)
@@ -195,6 +198,20 @@ class ZoneSpec:
     zone_id: str
     points: Sequence[Tuple[float, float]]
     capacity: Optional[float] = None
+    floor_area_m2: Optional[float] = None
+    area_source: Optional[str] = None
+    expected_direction: Optional[str] = None
+
+    def __post_init__(self):
+        if (self.floor_area_m2 is None) != (self.area_source is None):
+            raise ValueError("floor_area_m2 and area_source must be supplied together")
+        if self.floor_area_m2 is not None:
+            if not math.isfinite(self.floor_area_m2) or self.floor_area_m2 <= 0:
+                raise ValueError("floor_area_m2 must be finite and positive")
+            if len(self.area_source.strip()) < 3:
+                raise ValueError("area_source must identify the measurement source")
+        if self.expected_direction is not None and self.expected_direction not in OCTANTS:
+            raise ValueError("expected_direction must be an eight-way image direction")
 
 
 @dataclass(frozen=True)
@@ -206,6 +223,7 @@ class AnalysisInput:
     flow_line: Tuple[Tuple[float, float], Tuple[float, float]] = DEFAULT_FLOW_LINE
     fps_fallback: float = 25.0
     progress_every_frames: int = 10
+    extended_features: bool = False
 
     def __post_init__(self):
         if not self.interval_s or self.interval_s <= 0:
@@ -295,6 +313,124 @@ def _fresh_acc():
     return {"count_sum": 0, "speed_sum": 0.0, "speed_n": 0, "directions": defaultdict(int), "frames": 0}
 
 
+@dataclass
+class _MotionWindow:
+    start_count: int = 0
+    start_time: Optional[float] = None
+    speeds_sum: float = 0.0
+    sample_count: int = 0
+    variance_sum: float = 0.0
+    variance_frames: int = 0
+    directions: Counter = field(default_factory=Counter)
+    longest_static_s: Optional[float] = None
+
+
+@dataclass
+class _ZoneMotion:
+    zone: ZoneSpec
+    previous_points: Dict[int, Tuple[float, float]] = field(default_factory=dict)
+    previous_time: Optional[float] = None
+    previous_mean_speed: Optional[float] = None
+    static_elapsed: float = 0.0
+    window: _MotionWindow = field(default_factory=_MotionWindow)
+
+    def observe(self, points, timestamp):
+        """Use consecutive frames and only match track IDs observed inside this same zone."""
+        acc = self.window
+        if acc.start_time is None:
+            acc.start_time = timestamp
+            acc.start_count = len(points)
+        if self.previous_time is not None:
+            dt = timestamp - self.previous_time
+            velocities = [((x - self.previous_points[key][0]) / dt, (y - self.previous_points[key][1]) / dt)
+                          for key, (x, y) in points.items() if key in self.previous_points]
+            moving = False
+            for vx, vy in velocities:
+                speed = math.hypot(vx, vy)
+                acc.speeds_sum += speed
+                acc.sample_count += 1
+                direction = "STATIONARY"
+                if speed > STATIC_TOLERANCE_PX_PER_S:
+                    moving = True
+                    direction = direction_label(vx, vy, threshold=0)
+                acc.directions[direction] += 1
+            if len(velocities) >= 2:
+                # Compare contemporaneous vectors so changes in a lone walker's pace
+                # cannot masquerade as disagreement between people.
+                acc.variance_sum += float(np.var(velocities, axis=0).sum())
+                acc.variance_frames += 1
+            all_matched = bool(points) and points.keys() == self.previous_points.keys()
+            self.static_elapsed = self.static_elapsed + dt if all_matched and not moving else 0.0
+            if moving or all_matched:
+                acc.longest_static_s = max(acc.longest_static_s or 0, self.static_elapsed)
+        self.previous_points = points
+        self.previous_time = timestamp
+
+    def finish_window(self, mean_count, time_known):
+        acc = self.window
+        elapsed = self.previous_time - acc.start_time
+        mean_speed = acc.speeds_sum / acc.sample_count if acc.sample_count and time_known else None
+        direction = self.zone.expected_direction
+        moving_samples = sum(acc.directions[d] for d in OCTANTS)
+        counterflow = crossflow = None
+        if direction and moving_samples and time_known:
+            reference = OCTANTS.index(direction)
+            counterflow = sum(acc.directions[OCTANTS[(reference + i) % 8]] for i in (3, 4, 5)) / moving_samples
+            crossflow = sum(acc.directions[OCTANTS[(reference + i) % 8]] for i in (2, 6)) / moving_samples
+        dominant = max(acc.directions, key=acc.directions.get) if acc.sample_count and time_known else "UNKNOWN"
+        accumulation = None
+        if elapsed and time_known:
+            accumulation = (len(self.previous_points) - acc.start_count) / elapsed
+        speed_change = None
+        if mean_speed is not None and self.previous_mean_speed is not None:
+            speed_change = mean_speed - self.previous_mean_speed
+        result = {
+            "mean_speed_px_per_s": mean_speed,
+            "dominant_direction": dominant,
+            "density_people_per_m2": mean_count / self.zone.floor_area_m2 if self.zone.floor_area_m2 else None,
+            "accumulation_people_per_s": accumulation,
+            "speed_change_px_per_s": speed_change,
+            "velocity_variance_px2_per_s2": acc.variance_sum / acc.variance_frames if acc.variance_frames and time_known else None,
+            "counterflow_fraction": counterflow,
+            "crossflow_fraction": crossflow,
+            "static_duration_s": acc.longest_static_s if time_known else None,
+        }
+        self.previous_mean_speed = mean_speed
+        self.window = _MotionWindow(start_count=len(self.previous_points), start_time=self.previous_time)
+        return result
+
+
+class _DetectionPrefetch:
+    """One GPU inference in flight while the calling thread tracks the preceding frame."""
+
+    def __init__(self, detector):
+        from concurrent.futures import ThreadPoolExecutor
+        self.detector = detector
+        self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="frame-inference")
+        self.pending = None
+        self.finished = False
+
+    def next(self, read):
+        if self.finished:
+            return None
+        if self.pending is None:
+            frame = read()
+            if frame is None:
+                return None
+            self.pending = (frame, self.pool.submit(self.detector.detect_for_tracking, frame))
+        frame, future = self.pending
+        boxes = future.result()
+        following = read()
+        if following is None:
+            self.finished = True
+        else:
+            self.pending = (following, self.pool.submit(self.detector.detect_for_tracking, following))
+        return frame, self.detector.track_detections(frame, boxes)
+
+    def close(self):
+        self.pool.shutdown(wait=True, cancel_futures=True)
+
+
 def process_video(
     request: AnalysisInput,
     detector: Detector,
@@ -303,6 +439,7 @@ def process_video(
     on_start: Optional[Callable[[StartInfo], None]] = None,
     on_frame: Optional[Callable[[FrameObservation], bool]] = None,
     open_capture: Callable = cv2.VideoCapture,
+    on_sample: Optional[Callable[[np.ndarray, float, list[ZoneWindowFeatures]], None]] = None,
 ) -> ProcessingResult:
     """Run detection/tracking and build ordered per-zone feature windows.
 
@@ -315,6 +452,7 @@ def process_video(
     if not cap.isOpened():
         raise VideoOpenError(f"Cannot open video source: {source}")
 
+    prefetch = None
     try:
         fps = cap.get(cv2.CAP_PROP_FPS)
         fps_fallback_used = False
@@ -348,29 +486,43 @@ def process_video(
         interval_frames = max(1, int(round(fps * request.interval_s)))
         zone_accum = defaultdict(_fresh_acc)
         zone_last_count = defaultdict(int)
+        zone_motion = {z.zone_id: _ZoneMotion(z) for z in request.zones} if request.extended_features else {}
 
         rows: List[dict] = []
         windows: List[ZoneWindowFeatures] = []
         frame_tracks: List[List[FrameTrack]] = []
         frame_index = 0
 
+        def read_frame():
+            ok, frame = cap.read()
+            if not ok:
+                return None
+            if frame.shape[1] != width or frame.shape[0] != height:
+                frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_LINEAR)
+            return frame
+
+        if getattr(detector, "prefetch_detection", False) is True and on_frame is None:
+            prefetch = _DetectionPrefetch(detector)
         while True:
             if is_cancelled is not None and is_cancelled():
                 raise ProcessingCancelled("processing cancelled")
 
-            ok, frame = cap.read()
-            if not ok:
-                break
-
+            if prefetch is not None:
+                item = prefetch.next(read_frame)
+                if item is None:
+                    break
+                frame, detections = item
+            else:
+                frame = read_frame()
+                if frame is None:
+                    break
+                detections = detector.track(frame)
             timestamp = frame_index / fps
-            if frame.shape[1] != width or frame.shape[0] != height:
-                frame = cv2.resize(frame, (width, height), interpolation=cv2.INTER_LINEAR)
-
-            detections = detector.track(frame)
 
             current_by_zone = defaultdict(set)
             current_speed_by_zone = defaultdict(list)
             current_direction_by_zone = defaultdict(list)
+            observed_points = defaultdict(dict)
             tracks_this_frame: List[FrameTrack] = []
 
             for det in detections:
@@ -396,6 +548,8 @@ def process_video(
                         direction = direction_label(dx, dy)
 
                 if zone != UNASSIGNED:
+                    if zone_motion:
+                        observed_points[zone][track_id] = ((det.x1 + det.x2) / 2, det.y2)
                     current_by_zone[zone].add(track_id)
                     current_speed_by_zone[zone].append(speed_px_s)
                     current_direction_by_zone[zone].append(direction)
@@ -425,6 +579,8 @@ def process_video(
                 for direction in current_direction_by_zone[zone]:
                     acc["directions"][direction] += 1
                 zone_last_count[zone] = count
+                if zone_motion:
+                    zone_motion[zone].observe(observed_points[zone], timestamp)
 
             total_people = sum(len(ids) for ids in current_by_zone.values())
             frame_tracks.append(tracks_this_frame)
@@ -465,13 +621,19 @@ def process_video(
                     rows.append(row)
                     windows.append(
                         _window_features(row, request.camera_id, zone, window, acc, interval_frames,
-                                         capacities.get(zone), fps_fallback_used)
+                                         capacities.get(zone), fps_fallback_used, zone_motion.get(zone))
                     )
                     zone_accum[zone] = _fresh_acc()
+
+            if on_sample is not None:
+                completed = windows[-len(polygons):] if frame_index % interval_frames == 0 else []
+                on_sample(frame, timestamp, completed)
 
         if progress is not None:
             progress(frame_index, reported)
     finally:
+        if prefetch is not None:
+            prefetch.close()
         cap.release()
 
     meta = SourceMeta(
@@ -523,7 +685,8 @@ def _legacy_row(acc, zone, polygon, capacity, end_count, total_line_crossings, e
     }
 
 
-def _window_features(row, camera_id, zone, window, acc, interval_frames, capacity, fps_fallback_used) -> ZoneWindowFeatures:
+def _window_features(row, camera_id, zone, window, acc, interval_frames, capacity, fps_fallback_used,
+                     motion: Optional[_ZoneMotion] = None) -> ZoneWindowFeatures:
     warnings: List[str] = []
     if acc["count_sum"] == 0:
         warnings.append(WarningCode.NO_DETECTIONS.value)
@@ -535,12 +698,15 @@ def _window_features(row, camera_id, zone, window, acc, interval_frames, capacit
     if acc["frames"] < interval_frames:
         state = DataQualityState.DEGRADED
         warnings.append(WarningCode.FRAMES_DROPPED.value)
+    values = legacy_row_to_values(row)
+    if motion is not None:
+        values.update(motion.finish_window(acc["count_sum"] / acc["frames"], not fps_fallback_used))
     return ZoneWindowFeatures(
         camera_id=camera_id,
         zone_id=zone,
         window=window,
-        feature_schema=schema(),
-        values=legacy_row_to_values(row),
+        feature_schema=ZONE_WINDOW_FEATURES_V2 if motion is not None else schema(),
+        values=values,
         data_quality=DataQuality(
             state=state, warnings=warnings, frames_expected=interval_frames, frames_decoded=acc["frames"]
         ),

@@ -60,6 +60,26 @@ ZONE_WINDOW_FEATURES_V1 = FeatureSchema(
 )
 
 
+ZONE_WINDOW_FEATURES_V2 = FeatureSchema(
+    id=ZONE_WINDOW_FEATURES_V1.id,
+    version="2.0.0",
+    columns=[*ZONE_WINDOW_FEATURES_V1.columns, "density_people_per_m2", "accumulation_people_per_s",
+             "speed_change_px_per_s", "velocity_variance_px2_per_s2", "counterflow_fraction",
+             "crossflow_fraction", "static_duration_s"],
+    units={
+        **ZONE_WINDOW_FEATURES_V1.units,
+        "mean_speed_px_per_s": "px/s, mean of observed same-zone track speeds",
+        "density_people_per_m2": "persons/m², mean detected count per measured zone floor area",
+        "accumulation_people_per_s": "persons/s, net count change over observed time",
+        "speed_change_px_per_s": "px/s, change from the preceding window mean",
+        "velocity_variance_px2_per_s2": "px²/s², mean within-frame sum of x and y velocity variances",
+        "counterflow_fraction": "fraction of moving samples 3 or 4 octants from the configured direction",
+        "crossflow_fraction": "fraction of moving samples 2 octants from the configured direction",
+        "static_duration_s": "s, longest ongoing fully observed stationary spell reached in this window (≤2 px/s)",
+    },
+)
+
+
 class Window(_Frozen):
     index: int = Field(ge=0)
     start_s: float = Field(ge=0)

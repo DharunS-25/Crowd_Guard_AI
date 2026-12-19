@@ -1,12 +1,27 @@
 """Overlay manifest and rendering (OV-01..OV-04 at unit level; D-07 containing-window semantics)."""
 
 import numpy as np
+from types import SimpleNamespace
 
 from crowdguard.overlay import PALETTE, ManifestIndex, OverlayRenderer, build_overlay_manifest
 from crowdguard.processing import pixel_polygon
 from crowdguard_contracts.assessment import AssessmentStatus, PolicyRef, ReasonCode, RiskLevel, ZoneRiskAssessment
 
 POLICY = PolicyRef(id="fixture-demo", version="1.0.0")
+
+def test_overlay_labels_show_observed_zone_count_without_changing_risk(monkeypatch):
+    import cv2
+    texts=[]
+    original=cv2.putText
+    def record(frame,text,*args,**kwargs):
+        texts.append(text)
+        return original(frame,text,*args,**kwargs)
+    monkeypatch.setattr(cv2,'putText',record)
+    frame=np.zeros((200,400,3),dtype=np.uint8)
+    renderer=OverlayRenderer(_manifest(),{z:pixel_polygon(p,400,200) for z,p in ZONES.items()})
+    renderer.render(frame,frame_index=0,tracks=[SimpleNamespace(x1=10,y1=10,x2=20,y2=20,track_id=1,zone='A')])
+    assert any('A' in t and '1 tracked' in t and 'INSUFFICIENT_DATA' in t for t in texts)
+    assert any('B' in t and '0 tracked' in t for t in texts)
 ZONES = {"A": [(0.05, 0.1), (0.45, 0.1), (0.45, 0.9), (0.05, 0.9)], "B": [(0.55, 0.1), (0.95, 0.1), (0.95, 0.9), (0.55, 0.9)]}
 
 

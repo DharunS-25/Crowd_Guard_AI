@@ -1,5 +1,124 @@
 # CrowdGuard AI — Phase 4 to Phase 8 prototype
 
+## Local product application
+
+The repository now contains the FastAPI API, React app, durable SQLite queue,
+S3 storage adapter and Python worker alongside the original prototype.
+
+From the repository root, using the installed project environment:
+
+```powershell
+.\.venv\Scripts\python scripts/dev.py --check
+.\.venv\Scripts\python scripts/dev.py
+```
+
+Open http://127.0.0.1:4173. Logs are in `var/logs/`; Ctrl+C stops the processes
+started by the command. Occupied API/web ports are rejected. The launcher loads
+the root `.env`. It requires existing installed Python and web dependencies.
+
+### Parallel videos
+
+The launcher starts two workers on machines with at least eight logical CPUs
+and one elsewhere. Set `CROWDGUARD_WORKER_COUNT=1` through `4` in the root
+`.env` and restart to override this. Each process loads its own model and
+claims one job at a time. Use one worker if memory, GPU space or temporary
+disk space is tight. Each video stays in frame order. Parallelism targets
+queue throughput. A single video may take longer under contention.
+Inspect `var/logs/worker.log` and `var/logs/worker-2.log` for a two-worker run.
+Starting workers can retry expired jobs in the configured database.
+
+### Live monitor
+
+Start analyses from Ready videos, then open [Live monitor](http://127.0.0.1:4173/#live).
+Each active worker supplies sampled preview frames while detection runs. A
+zone receives its first reading after a complete source-time window. At
+slow inference speeds one second of video can take many seconds to process.
+Compare the frame timestamp with the last assessed window. Later processing
+stages hold the final preview until the job leaves processing.
+
+Select **Enable alert sound** to hear a tone on newly observed entries into
+Caution or above and further increases. Keep the page open. Simultaneous
+events share a tone and appear by zone. Browser polling can miss short
+runs or transitions. Check Processed videos for the final replay.
+
+### Experimental indoor detector
+
+For fixed, oblique views of enclosed event halls, use the [CrowdHuman
+person/head ONNX model](https://huggingface.co/Sharath33/Person/tree/f109818fa5025b94152be2ac8353b2c473bc6c5f).
+Review the model terms before deployment. Place the pinned file in the ignored
+model directory. The worker verifies the SHA-256 digest before parsing. No
+weights download occurs during inference.
+
+```dotenv
+CROWDGUARD_DETECTOR_MODE=indoor
+CROWDGUARD_INDOOR_WEIGHTS=var/models/yolov11_phd_s.onnx
+CROWDGUARD_TORCH_THREADS=4
+```
+
+Restart with `scripts/dev.py`. To return to the previous detector, set
+`CROWDGUARD_DETECTOR_MODE=tiled` with your existing YOLO weights and restart.
+Indoor mode uses OpenCV DNN with 640-pixel BGR inputs and the configured
+thread budget. It selects person boxes only, merges overlap before ByteTrack
+and assigns tracks by bottom centre. Review overlays against manual counts
+for each camera. Dark overhead views and small obstructed people can cause
+severe undercounts. Missing tracks keep the window unknown. Test areas in
+the two demonstration runs have no operational meaning.
+
+### Optional Windows GPU acceleration
+
+For indoor mode, install `onnxruntime-directml==1.24.4` in the project
+environment. Set `CROWDGUARD_INDOOR_BACKEND=directml` and
+`CROWDGUARD_DIRECTML_DEVICE` to the intended Windows adapter index.
+Adapter numbering varies across machines. Use `scripts/dev.py --check`
+to verify readiness before starting. Select `opencv` for CPU inference.
+A missing GPU provider disables analysis readiness until corrected.
+The pinned detector uses FP32 inputs and the same crops and thresholds.
+The session is warmed once per process. Each job creates its own tracker.
+
+### Offline density forecast experiment
+
+`python scripts/train_density_forecast.py train-results.json held-out-results.json var/forecast`
+uses three complete seconds within a single camera and zone to predict
+the next observed density. Input files must be complete results from
+different recordings and events. Avoid renamed copies or other camera
+views of the same event. Evaluate against last-observation persistence.
+Detector outputs and test areas produce proxy labels. This experiment
+cannot certify danger or replace independently reviewed venue labels.
+The generated checkpoint stays outside the live model registry.
+
+### Occupancy planning
+
+Draw a zone or edit an accepted automatic zone. Enter its usable floor area,
+area source and a planning density in people/m². The calculator rounds the
+product down to whole people and discards the scenario when the draft closes.
+Supply the venue limit separately with its source, owner and revision to
+compare the selected zone's end-of-window count with that limit in replay.
+The calculator does not approve capacity, change risk tiers or authorize
+admissions. Previous runs retain their original measurements.
+
+### Worker readiness
+
+Worker validation continues without a detector, while analysis jobs wait without
+consuming attempts until `torch`, `ultralytics`, `imageio_ffmpeg`, and the file
+configured in `CROWDGUARD_YOLO_WEIGHTS` are available. No weights are downloaded.
+The worker rechecks capabilities every 30 seconds. The monitor reports its
+heartbeat independently of job progress. An explicit read-only S3 check is:
+
+```powershell
+$env:PYTHONPATH='.;packages/contracts;packages/platform;apps/worker'
+.\.venv\Scripts\python -m crowdguard_worker.preflight --check-s3
+```
+
+Tiled detection runs the full image and four overlapping crops through YOLO for
+each frame. The worker batches the crop inference. In tiled mode,
+`CROWDGUARD_TILE_IMGSZ` can set a smaller crop resolution independently of
+`CROWDGUARD_YOLO_IMGSZ`. Smaller crops reduce inference time and may miss small
+or distant people. Leave it unset to keep the configured detection resolution.
+For long CPU jobs, use the logged stage timings to set
+`CROWDGUARD_STAGE_TIMEOUT_S` and `CROWDGUARD_JOB_TIMEOUT_S` if needed.
+
+The older prototype description below is retained for its CLI/Streamlit setup.
+
 This project implements the first computer-vision milestone:
 
 **MP4/webcam → OpenCV → YOLO person detection → ByteTrack IDs → venue zones → crowd-feature CSV + annotated video**

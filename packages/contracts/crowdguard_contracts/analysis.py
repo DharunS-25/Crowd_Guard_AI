@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import List, Optional, Tuple
+from typing import List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -27,6 +27,8 @@ TERMINAL_ANALYSIS_STATUSES = frozenset({AnalysisStatus.COMPLETED, AnalysisStatus
 
 class AnalysisStage(str, Enum):
     DOWNLOAD = "download"
+    CHECKSUM = "checksum"
+    PREVIEW = "preview"
     PROBE = "probe"
     DECODE_DETECT_TRACK = "decode_detect_track"
     FEATURES = "features"
@@ -116,6 +118,9 @@ class ZoneDefinition(BaseModel):
     points: List[Point] = Field(min_length=3, max_length=64)
     capacity: Optional[float] = Field(default=None, gt=0)
     capacity_source: Optional[str] = Field(default=None, min_length=3, max_length=500)
+    floor_area_m2: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    area_source: Optional[str] = Field(default=None, min_length=3, max_length=500)
+    expected_direction: Optional[Literal["N", "NE", "E", "SE", "S", "SW", "W", "NW"]] = None
 
     @field_validator("points")
     @classmethod
@@ -133,6 +138,10 @@ class ZoneDefinition(BaseModel):
             raise ValueError(f"zone {self.zone_id} polygon self-intersects")
         if self.capacity is not None and not self.capacity_source:
             raise ValueError("capacity requires capacity_source (venue-approved source, owner, revision)")
+        if (self.floor_area_m2 is None) != (self.area_source is None):
+            raise ValueError("floor_area_m2 and area_source must be supplied together")
+        if self.area_source is not None and len(self.area_source.strip()) < 3:
+            raise ValueError("area_source must identify the measurement source")
         return self
 
 

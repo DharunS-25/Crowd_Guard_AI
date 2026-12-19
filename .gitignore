@@ -43,6 +43,8 @@ mlruns/
 !/data/videos/.gitkeep
 
 # Generated pipeline output (annotated videos and feature CSVs).
+/output/pdf/
+/tmp/pdfs/
 /outputs/*
 !/outputs/.gitkeep
 
