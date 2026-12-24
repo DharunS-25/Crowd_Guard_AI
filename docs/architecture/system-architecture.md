@@ -448,6 +448,23 @@ The run manifest records the detector revision and model hash. Existing
 risk rules and area provenance requirements remain in force. This path
 targets indoor camera feasibility testing. It has no venue safety validation.
 
+### Experimental dense zone refinement
+
+Set `CROWDGUARD_DENSE_DETECTION=1` on the worker to enable a second
+detector pass during indoor analysis. The default is off. Preview polygons,
+area sources, ByteTrack and risk policy stay unchanged. The detector revision
+records `+dense-v1` when enabled.
+
+For each sampled frame, group below-threshold person boxes by their ground
+contacts. Consider zones with at least 12 such boxes, most first. Select at
+most one zone that benefits from magnification and run one square crop or
+two overlapping crops for a wide zone. Suppress duplicate boxes across crops
+and discard boundary duplicates of bodies retained outside the selected zone.
+Replace that zone's detections only if more boxes pass the confidence threshold.
+Send the resulting detections to tracking once. A higher detection count can
+include false positives. Evaluate count error and both Critical precision and
+recall before enabling the extra compute for a new camera.
+
 ## [Current] Indoor acceleration and offline forecasting
 
 DirectML is an optional indoor backend. A worker checks the model digest,

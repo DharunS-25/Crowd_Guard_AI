@@ -386,6 +386,8 @@ camera diagnostics, validation, persistence, service, integration tests and docs
 
 See the [scope and parallel ownership](../../prompts/FEATURES.md#dense-crowd-counting-and-critical-detection).
 
-- [ ] Verify opt-in analysis, unchanged preview geometry and detector provenance.
-- [ ] Compare count error and Critical precision/recall against the same simulated
+- [x] Verify opt-in analysis, unchanged preview geometry and detector provenance.
+- [x] Compare count error and Critical precision/recall against the same simulated
   reference, with processing times and Chrome speech completion for both recordings.
+
+See the [paired comparison and limitations](../../testing/dense-concert.md).

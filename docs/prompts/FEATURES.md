@@ -192,7 +192,7 @@ CG-13/14/16 own indoor inference and processing under `crowdguard/`, worker runn
 
 ## Dense crowd counting and Critical detection
 
-- [ ] **In progress** · Compare an opt-in indoor detector refinement with the completed paired GPU run. Keep automatic polygons, area sources, tracking and policy fixed. Measure mean absolute count error, Critical precision and recall, runtime, and complete voice delivery on both simulated concert recordings. Report false alarms and slower stages.
+- [x] **Simulation comparison complete** · The opt-in indoor refinement reduced full-concert mean absolute count error from 5.09 to 2.91 people per zone-second. Critical recall rose from 37/90 to 82/90 with zero false Critical windows. Both clips finished in 361.75 s versus 399.02 s, though the short clip took 7.14 s longer. All 14 announcements completed. See [dense concert results](../testing/dense-concert.md) for false alarms, timing and the overlapping footage limitation. Independent venue validation remains open.
 
 Use this command for the focused task.
 
