@@ -348,6 +348,25 @@ def test_zone_configs_validate_geometry_capacity_and_duplicate_ids(repositories)
         )
 
 
+def test_old_zone_hash_is_unchanged_and_registered_view_is_versioned(repositories):
+    import hashlib
+    import json
+
+    config = ZoneConfigCreate(name="Hall", zones=[ZoneDefinition(
+        zone_id="A", points=[(0, 0), (1, 0), (1, 1)],
+    )])
+    legacy = {"name": "Hall", "camera_id": "cam-1", "zones": [config.zones[0].model_dump(mode="json")]}
+    raw = json.dumps(legacy, sort_keys=True, separators=(",", ":"))
+    first = repositories.zones.create(owner_id="owner-a", config_id="hall", config=config)
+    assert first.sha256 == hashlib.sha256(raw.encode()).hexdigest()
+    reference = dict(width=1600, height=900, fingerprint="fa" * 32)
+    revised = repositories.zones.create(owner_id="owner-a", config_id="hall",
+                                        config={**legacy, "camera_reference": reference})
+    assert revised.sha256 != first.sha256
+    assert repositories.zones.list_for_owner(owner_id="owner-a")[0].camera_reference.model_dump() == reference
+    assert repositories.zones.list_for_owner(owner_id="owner-b") == []
+
+
 def test_zone_config_listing_returns_latest_revision_per_owner(repositories):
     payload = ZoneConfigCreate(
         name="Venue", camera_id="cam-a",

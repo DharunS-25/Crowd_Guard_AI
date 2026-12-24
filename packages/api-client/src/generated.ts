@@ -9,6 +9,8 @@ export interface components {
     "ArtifactLink": { "name" : components["schemas"]["ArtifactName"]; "url" : string; "expires_at" : string; };
     "ArtifactName": "results.json" | "features.csv" | "zone_risk.csv" | "overlay_manifest.json" | "annotated.mp4" | "incident_clips.zip" | "manifest.json";
     "AssessmentStatus": "DEMONSTRATION" | "EXPERIMENTAL" | "VALIDATED_FOR_PILOT";
+    "CameraQuality": { "width" : number; "height" : number; "sampled_frames" : number; "fingerprint"?: (string) | (null); "flags" : Array<"dark" | "blurred" | "obstructed" | "view_changed" | "unavailable">; };
+    "CameraReference": { "width" : number; "height" : number; "fingerprint" : string; };
     "CapacityOutlook": { "version"?: "capacity.v1"; "state" : "missing_limit" | "unreliable" | "warming_up" | "at_limit" | "no_projection" | "approaching"; "eta_s"?: (number) | (null); "horizon_s"?: (number) | (null); "rate_per_s"?: (number) | (null); "rising_pairs"?: (number) | (null); };
     "CompleteUploadRequest": { "parts"?: (Array<components["schemas"]["CompletedPart"]>) | (null); "checksum_sha256"?: (string) | (null); };
     "CompleteUploadResponse": { "upload_id" : string; "analysis_id" : string; "state" : components["schemas"]["UploadSessionState"]; "analysis_status" : components["schemas"]["AnalysisStatus"]; };
@@ -38,7 +40,7 @@ export interface components {
     "PartUrlsResponse": { "parts" : Array<components["schemas"]["PartUrl"]>; };
     "PolicyInfo": { "id" : string; "version" : string; "assessment_status" : components["schemas"]["AssessmentStatus"]; "sha256" : string; };
     "PolicyRef": { "id" : string; "version" : string; };
-    "PreviewFrameLink": { "analysis_id" : string; "url" : string; "expires_at" : string; };
+    "PreviewFrameLink": { "analysis_id" : string; "url" : string; "expires_at" : string; "zone_suggestions"?: (components["schemas"]["ZoneSuggestions"]) | (null); "camera_quality"?: (components["schemas"]["CameraQuality"]) | (null); };
     "ReasonCode": "WARMUP_INCOMPLETE" | "SEQUENCE_GAP" | "FEATURE_INVALID" | "FEATURE_STALE" | "PHYSICAL_DENSITY_UNAVAILABLE" | "SCHEMA_MISMATCH" | "MODEL_UNAVAILABLE" | "MODEL_ERROR" | "NO_FEATURE_PRODUCER_FOR_SCHEMA" | "NO_ELIGIBLE_SEVERITY_EVIDENCE" | "POLICY_THRESHOLDS_UNCONFIGURED" | "MODEL_DISAGREEMENT" | "NO_WINDOW" | "POLICY_RULE_MATCHED" | "MODEL_EVIDENCE_SELECTED";
     "ResultsResponse": { "schema_version"?: string; "analysis_id" : string; "run_id" : string; "source" : components["schemas"]["SourceMetadata"]; "zone_config" : components["schemas"]["ZoneConfigRef"]; "feature_schema" : components["schemas"]["FeatureSchema"]; "models" : Array<components["schemas"]["ModelDescriptor"]>; "policy" : components["schemas"]["PolicyInfo"]; "windows" : Array<components["schemas"]["ZoneWindowResult"]>; "incident_clip_count"?: number; "next_cursor"?: (string) | (null); };
     "RiskLevel": "LOW" | "MEDIUM" | "HIGH" | "CRITICAL" | "INSUFFICIENT_DATA";
@@ -53,11 +55,12 @@ export interface components {
     "ValidationError": { "loc" : Array<(string) | (number)>; "msg" : string; "type" : string; "input"?: unknown; "ctx"?: {  }; };
     "Window": { "index" : number; "start_s" : number; "end_s" : number; };
     "WorkerRuntimeStatus": { "online" : boolean; "validation_ready" : boolean; "analysis_ready" : boolean; };
-    "ZoneConfigCreate": { "name" : string; "camera_id"?: string; "zones" : Array<components["schemas"]["ZoneDefinition"]>; };
+    "ZoneConfigCreate": { "name" : string; "camera_id"?: string; "camera_reference"?: (components["schemas"]["CameraReference"]) | (null); "zones" : Array<components["schemas"]["ZoneDefinition"]>; };
     "ZoneConfigRef": { "id" : string; "version" : number; "sha256" : string; };
-    "ZoneConfigResponse": { "name" : string; "camera_id"?: string; "zones" : Array<components["schemas"]["ZoneDefinition"]>; "id" : string; "version" : number; "sha256" : string; "created_at" : string; };
+    "ZoneConfigResponse": { "name" : string; "camera_id"?: string; "camera_reference"?: (components["schemas"]["CameraReference"]) | (null); "zones" : Array<components["schemas"]["ZoneDefinition"]>; "id" : string; "version" : number; "sha256" : string; "created_at" : string; };
     "ZoneDefinition": { "zone_id" : string; "points" : Array<Array<unknown>>; "capacity"?: (number) | (null); "capacity_source"?: (string) | (null); "floor_area_m2"?: (number) | (null); "area_source"?: (string) | (null); "expected_direction"?: ("N" | "NE" | "E" | "SE" | "S" | "SW" | "W" | "NW") | (null); };
     "ZoneRiskAssessment": { "level" : components["schemas"]["RiskLevel"]; "assessment_status" : components["schemas"]["AssessmentStatus"]; "reason_codes"?: Array<components["schemas"]["ReasonCode"]>; "policy" : components["schemas"]["PolicyRef"]; "evidence_refs"?: Array<string>; };
+    "ZoneSuggestions": { "method"?: "crowd-footprints-v1"; "sampled_frames" : number; "zones" : Array<components["schemas"]["ZoneDefinition"]>; };
     "ZoneWindowResult": { "analysis_id" : string; "run_id" : string; "camera_id" : string; "zone_id" : string; "window" : components["schemas"]["Window"]; "features" : components["schemas"]["FeatureBlock"]; "data_quality" : components["schemas"]["DataQuality"]; "rule_signals"?: Array<components["schemas"]["RuleSignal"]>; "model_evidence"?: Array<components["schemas"]["ModelEvidence"]>; "assessment" : components["schemas"]["ZoneRiskAssessment"]; "capacity_outlook"?: (components["schemas"]["CapacityOutlook"]) | (null); };
   };
 }

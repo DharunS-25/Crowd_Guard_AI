@@ -352,3 +352,40 @@ risk evidence and cascade deletion.
 
 The [indoor replay report](../../testing/capacity-outlook.md) records the
 simulated limits, timing, missed crossings and limits of the evidence.
+
+## Proposed follow-up · Indoor feature queue
+
+The [feature list and agent commands](../../prompts/FEATURES.md) define
+CG-01 through CG-12, their dependencies, file scopes and verification steps.
+Use one selected task at a time. Track progress in the linked checklist.
+The deferred phases above remain outside this queue.
+
+## Fixed-camera zone suggestions
+
+- [x] Sample up to seven frames during validation. Run the configured person
+  detector independently of the analysis tracker. Propose normalized polygons
+  in core and carry them through the preview contract and generated client.
+- [x] Replace automatic grid strips with selectable suggestions, corner editing,
+  and a manual fallback. Test with synthetic detections, worker storage, the
+  ownership boundary, the editor and the simulated indoor concert.
+
+Scope covers the core zone agent and detector interface, worker probe and validation,
+preview response and client types, zone editor and related tests and documentation.
+
+## Parallel recorded-video pilot
+
+See the [selected tasks and file ownership](../../prompts/FEATURES.md#parallel-recorded-video-pilot).
+One integrator owns the additive preview and zone contracts, generated client,
+camera diagnostics, validation, persistence, service, integration tests and docs.
+
+- [x] Verify CG-13/14/16 with isolated job state and reproducible measurements.
+- [x] Verify CG-17/27 with old configurations, preview ownership and camera review.
+- [x] Verify CG-18 with simultaneous events, speech callbacks and the concert pair.
+
+## Experimental dense crowd counting
+
+See the [scope and parallel ownership](../../prompts/FEATURES.md#dense-crowd-counting-and-critical-detection).
+
+- [ ] Verify opt-in analysis, unchanged preview geometry and detector provenance.
+- [ ] Compare count error and Critical precision/recall against the same simulated
+  reference, with processing times and Chrome speech completion for both recordings.

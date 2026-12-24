@@ -1,4 +1,4 @@
-import type { AnalysisStatusResponse } from "../../api";
+import type { AnalysisStatusResponse, CrowdGuardApi } from "../../api";
 
 export type WorkflowStepState = "idle" | "current" | "complete" | "waiting" | "stalled" | "failed" | "cancelled";
 
@@ -10,6 +10,7 @@ export interface WorkflowStep {
 }
 
 export interface WorkflowSnapshot {
+  status: AnalysisStatusResponse["status"] | undefined;
   steps: WorkflowStep[];
   updatedAt: string | null;
   ageMs: number | null;
@@ -39,19 +40,62 @@ export function buildWorkflowSnapshot(
   let stallMessage: string | null = null;
   if (stalled && analysis) {
     stallMessage = analysis.status === "processing"
-      ? `The worker has reported no analysis progress for ${elapsed}. Check the worker and its current stage.`
+      ? `The server has reported no analysis progress for ${elapsed}.`
       : analysis.status === "validating"
-      ? `The API has not reported validation progress for ${elapsed}. The background worker may be stopped or unable to retrieve the stored video.`
-      : `The job has remained queued for ${elapsed}. The background worker may not be running or may not be polling this queue.`;
+      ? `The server has reported no validation progress for ${elapsed}.`
+      : `The last update showed this job queued ${elapsed} ago.`;
   }
 
   return {
+    status: analysis?.status,
     steps: makeSteps(analysis, stalled),
     updatedAt,
     ageMs,
     stalled,
     stallMessage,
   };
+}
+
+export type WorkerRuntime = Awaited<ReturnType<CrowdGuardApi["getRuntime"]>>;
+
+export function workflowHealth(snapshot: WorkflowSnapshot, runtime: WorkerRuntime | null | undefined, disconnected: boolean) {
+  const { status, ageMs, stalled, stallMessage } = snapshot;
+  if (disconnected) return {
+    kind: "connection", title: "Status connection interrupted",
+    detail: "CrowdGuard is reconnecting. Any progress shown is the last saved update.",
+  } as const;
+  if (!status || !WORKER_WAIT_STATUSES.has(status)) return null;
+  if (runtime === undefined) return {
+    kind: "checking", title: "Checking worker status", detail: "Waiting for the latest heartbeat.",
+  } as const;
+  if (!runtime || typeof runtime.online !== "boolean") return {
+    kind: "unavailable", title: "Worker status unavailable",
+    detail: "The API did not return worker health. CrowdGuard will retry automatically.",
+  } as const;
+  if (!runtime.online) return {
+    kind: "offline", title: "Worker offline",
+    detail: "No recent worker heartbeat. Ask the operator to start a CrowdGuard worker. Your existing job can be picked up when a worker returns.",
+  } as const;
+  const validation = status === "validating";
+  if (!(validation ? runtime.validation_ready : runtime.analysis_ready)) return {
+    kind: "unready", title: validation ? "Waiting for a validation worker" : "Waiting for an analysis worker",
+    detail: "A worker is online but none reports readiness for this stage. Ask the operator to check worker setup.",
+  } as const;
+  if (status === "queued") return {
+    kind: "queued", title: "Waiting in queue",
+    detail: (stalled ? stallMessage + " " : "") + "An analysis worker is online. The job is waiting to be claimed.",
+  } as const;
+  if (ageMs === null) return {
+    kind: "unknown", title: "Progress time unavailable",
+    detail: "A worker is online. The last update time could not be verified.",
+  } as const;
+  if (stalled) return {
+    kind: "stale", title: "No recent progress",
+    detail: `A worker is online. ${stallMessage} Ask the operator to check this job if the stage stays unchanged.`,
+  } as const;
+  return validation
+    ? { kind: "validating", title: "Preparing video", detail: "A validation worker is online. The preview will appear in the workspace when ready." } as const
+    : { kind: "running", title: "Analysis running", detail: "An analysis worker is online. Progress updates automatically." } as const;
 }
 
 function makeSteps(analysis: AnalysisStatusResponse | null, stalled: boolean): WorkflowStep[] {

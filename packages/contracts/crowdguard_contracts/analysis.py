@@ -145,10 +145,54 @@ class ZoneDefinition(BaseModel):
         return self
 
 
+class ZoneSuggestions(BaseModel):
+    """Draft geometry for an operator to review before creating a zone config."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    method: Literal["crowd-footprints-v1"] = "crowd-footprints-v1"
+    sampled_frames: int = Field(ge=0, le=7)
+    zones: List[ZoneDefinition] = Field(max_length=6)
+
+    @model_validator(mode="after")
+    def _geometry_only(self) -> "ZoneSuggestions":
+        if any(z.floor_area_m2 is not None or z.expected_direction or z.capacity is not None
+               or z.capacity_source is not None for z in self.zones):
+            raise ValueError("Drafts cannot infer venue measurements or direction")
+        return self
+
+
+class CameraReference(BaseModel):
+    """Compact view comparison hint, never an identity or calibration credential."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CameraQuality(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    sampled_frames: int = Field(ge=0, le=7)
+    fingerprint: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    flags: List[Literal["dark", "blurred", "obstructed", "view_changed", "unavailable"]]
+
+
+class PreviewFrameLink(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    analysis_id: str
+    url: str
+    expires_at: datetime
+    zone_suggestions: Optional[ZoneSuggestions] = None
+    camera_quality: Optional[CameraQuality] = None
+
+
 class ZoneConfigCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=120)
     camera_id: str = Field(default="cam-1", pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    camera_reference: Optional[CameraReference] = None
     zones: List[ZoneDefinition] = Field(min_length=1, max_length=32)
 
     @model_validator(mode="after")

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { createApi, type AnalysisStatusResponse } from "./api";
+import { createApi, type AnalysisStatusResponse, type PreviewFrameLink } from "./api";
 import { AnalysisProgress } from "./features/analysis/AnalysisProgress";
 import { shouldPoll, statusLabel } from "./features/analysis/state";
 import { ResultsPanel } from "./features/results/ResultsPanel";
@@ -11,6 +11,8 @@ import { LivePage } from "./features/workflow/LivePage";
 import { WorkflowPage } from "./features/workflow/WorkflowPage";
 import { buildWorkflowSnapshot } from "./features/workflow/workflow";
 import { ZoneEditor, type ZonePolygon } from "./features/zones/ZoneEditor";
+import { CameraQualityNotice } from "./features/zones/CameraQualityNotice";
+import { cameraMapIssue, currentCameraReference, latestCameraMaps } from "./features/zones/cameraZones";
 
 const ACTIVE_ANALYSIS_KEY = "crowdguard:active-analysis";
 
@@ -28,8 +30,18 @@ export function App() {
   const [analysis, setAnalysis] = useState<AnalysisStatusResponse | null>(null);
   const [uploadKey, setUploadKey] = useState(0);
   const [uploadBusy, setUploadBusy] = useState(false);
-  const [previewUrl, setPreviewUrl] = useState("");
+  const [preview, setPreview] = useState<PreviewFrameLink | null>(null);
+  const activeId = useRef(analysisId);
+  activeId.current = analysisId;
+  const previewUrl = preview?.analysis_id === analysisId ? preview.url : "";
   const [zones, setZones] = useState<ZonePolygon[]>([]);
+  const [cameraMaps, setCameraMaps] = useState<ReturnType<typeof latestCameraMaps>>();
+  const [cameraMapsError, setCameraMapsError] = useState(false);
+  const [cameraMapsAttempt, setCameraMapsAttempt] = useState(0);
+  const [cameraId, setCameraId] = useState("");
+  const [saveCameraMap, setSaveCameraMap] = useState(false);
+  const [reviewingCameraMap, setReviewingCameraMap] = useState(false);
+  const [usingCameraMap, setUsingCameraMap] = useState(false);
   const [pendingZoneEdits, setPendingZoneEdits] = useState(false);
   const [startBusy, setStartBusy] = useState(false);
   const [cancelBusy, setCancelBusy] = useState(false);
@@ -40,6 +52,14 @@ export function App() {
   const [startMessage, setStartMessage] = useState("");
   const [workerNotice, setWorkerNotice] = useState("");
   const status = analysis?.status;
+  const quality = preview?.analysis_id === analysisId ? preview.camera_quality : null;
+  const selectedMap = cameraMaps?.get(cameraId);
+  const cameraIssue = cameraMapIssue(quality, selectedMap);
+  const validCameraId = /^[A-Za-z0-9_-]{1,64}$/.test(cameraId);
+  const reviewMap = reviewingCameraMap && !cameraIssue ? selectedMap : undefined;
+  const cannotStart = !zones.length || pendingZoneEdits || startBusy || reviewingCameraMap ||
+    (usingCameraMap && Boolean(cameraIssue)) ||
+    (saveCameraMap && (!cameraMaps || !validCameraId || Boolean(cameraIssue)));
 
   useEffect(() => {
     const url = new URL(window.location.href);
@@ -104,25 +124,51 @@ export function App() {
 
   useEffect(() => {
     if (!analysisId || status !== "ready") {
-      setPreviewUrl("");
+      setPreview(null);
       return;
     }
     let active = true;
     setPreviewError("");
-    void api.getPreviewFrame(analysisId).then(({ url }) => {
-      if (active) setPreviewUrl(url);
+    void api.getPreviewFrame(analysisId).then(link => {
+      if (active) setPreview(link);
     }).catch(() => {
       if (active) setPreviewError("The preview frame could not be loaded.");
     });
     return () => { active = false; };
   }, [api, analysisId, status]);
 
+  useEffect(() => {
+    if (!analysisId || status !== "ready") return;
+    let active = true;
+    setCameraMapsError(false);
+    const fetchMaps = async () => {
+      const maps = [];
+      const limit = 200;
+      for (let offset = 0; active; offset += limit) {
+        const page = await api.listZoneConfigs({ limit, offset });
+        maps.push(...page);
+        if (page.length < limit) break;
+      }
+      if (active) setCameraMaps(latestCameraMaps(maps));
+    };
+    void fetchMaps().catch(() => {
+      if (active) setCameraMapsError(true);
+    });
+    return () => { active = false; };
+  }, [api, analysisId, status, cameraMapsAttempt]);
+
   const selectAnalysis = (id: string, selected: AnalysisStatusResponse | null = null) => {
     setAnalysisId(id);
     setAnalysis(selected);
     setZones([]);
+    setCameraMaps(undefined);
+    setCameraMapsError(false);
+    setCameraId("");
+    setSaveCameraMap(false);
+    setReviewingCameraMap(false);
+    setUsingCameraMap(false);
     setPendingZoneEdits(false);
-    setPreviewUrl("");
+    setPreview(null);
     setPreviewError("");
     setActionError("");
     setPollError("");
@@ -131,21 +177,23 @@ export function App() {
   const refreshPreview = useCallback(async () => {
     try {
       const link = await api.getPreviewFrame(analysisId);
-      setPreviewUrl(link.url);
+      if (analysisId !== activeId.current) return;
+      setPreview(link);
       setPreviewError("");
     } catch {
-      setPreviewError("A fresh preview link could not be created.");
+      if (analysisId === activeId.current) setPreviewError("A fresh preview link could not be created.");
     }
   }, [api, analysisId]);
 
   const startAnalysis = async () => {
-    if (!analysisId || !zones.length || pendingZoneEdits || startBusy) return;
+    if (!analysisId || cannotStart) return;
     setStartBusy(true);
     setActionError("");
     setStartMessage("Saving your zone map...");
     try {
       const config = await api.createZoneConfig({
-        name: `Venue zones - ${new Date().toLocaleDateString()}`, camera_id: "cam-1", zones,
+        name: `Venue zones - ${new Date().toLocaleDateString()}`, camera_id: validCameraId ? cameraId : "cam-1", zones,
+        ...(saveCameraMap ? { camera_reference: currentCameraReference(quality) } : {}),
       });
       setStartMessage("Queueing the analysis...");
       setAnalysis(await api.startAnalysis(analysisId, config.id));
@@ -187,7 +235,7 @@ export function App() {
 
   const savedUpload = readUploadRef(storage);
   const canSwitch = !uploadBusy && !startBusy && !cancelBusy && !refreshBusy && !savedUpload;
-  const confirmSwitch = () => !(status === "ready" && (pendingZoneEdits || zones.length)) ||
+  const confirmSwitch = () => !(status === "ready" && (pendingZoneEdits || zones.length || reviewingCameraMap)) ||
     window.confirm("Leave this video? Unsaved zone settings will be discarded. You can reopen the video from Videos.");
 
   const newAnalysis = () => {
@@ -272,14 +320,71 @@ export function App() {
               <>
                 <p className="source-name">{analysis?.source?.display_name}</p>
                 {previewUrl ? (
-                  <ZoneEditor key={analysisId} previewUrl={previewUrl} zones={zones} onZonesChange={setZones}
-                    onDraftChange={setPendingZoneEdits} onPreviewExpired={refreshPreview} />
+                  <>
+                    <CameraQualityNotice quality={quality} />
+                    <section className="camera-setup" aria-label="Saved camera maps">
+                      <h2>Saved camera maps</h2>
+                      {cameraMapsError ? <p role="status">Saved camera maps could not be loaded.{" "}
+                        <button type="button" className="button button-secondary" onClick={() => setCameraMapsAttempt(n => n + 1)}>Retry saved maps</button>
+                      </p> : !cameraMaps ? <p role="status">Loading saved camera maps…</p> : <>
+                        <div className="camera-options">
+                          {!!cameraMaps.size && <label>Registered camera
+                            <select value={selectedMap ? cameraId : ""} disabled={usingCameraMap || startBusy} onChange={event => {
+                              setCameraId(event.target.value);
+                              setReviewingCameraMap(false);
+                              setSaveCameraMap(false);
+                            }}>
+                              <option value="">Select a camera</option>
+                              {[...cameraMaps.keys()].sort().map(id => <option key={id} value={id}>{id}</option>)}
+                            </select>
+                          </label>}
+                          <label>Camera ID for this recording
+                            <input value={cameraId} maxLength={64} disabled={usingCameraMap || startBusy} onChange={event => {
+                              setCameraId(event.target.value);
+                              setReviewingCameraMap(false);
+                              setSaveCameraMap(false);
+                            }} />
+                          </label>
+                          {selectedMap && !usingCameraMap && !reviewingCameraMap && !cameraIssue && <button type="button"
+                            className="button button-secondary" disabled={Boolean(zones.length || pendingZoneEdits || startBusy)}
+                            onClick={() => setReviewingCameraMap(true)}>Review saved zones</button>}
+                        </div>
+                        {cameraId && !validCameraId && <p role="status">Use letters, numbers, dashes or underscores for the camera ID.</p>}
+                        {cameraIssue && <p role="status">{cameraIssue}</p>}
+                        {!cameraIssue && selectedMap && !usingCameraMap && !reviewingCameraMap && Boolean(zones.length || pendingZoneEdits) &&
+                          <p>Clear your current zones and draft to review the saved map.</p>}
+                        {usingCameraMap && <p role="status">Reviewed zones applied from {cameraId}. You can edit each zone before starting.</p>}
+                        {reviewingCameraMap && !reviewMap && <button type="button" className="button button-secondary"
+                          onClick={() => setReviewingCameraMap(false)}>Discard saved map preview</button>}
+                        {(!cameraIssue || saveCameraMap) && !reviewingCameraMap && <label className="camera-save">
+                          <input type="checkbox" checked={saveCameraMap} disabled={startBusy || (!saveCameraMap && !validCameraId)}
+                            onChange={event => setSaveCameraMap(event.target.checked)} />
+                          Save this reviewed map for future recordings from this camera
+                        </label>}
+                      </>}
+                    </section>
+                    <ZoneEditor key={analysisId} previewUrl={previewUrl} zones={zones} onZonesChange={updated => {
+                      setZones(updated);
+                      if (!updated.length) setUsingCameraMap(false);
+                    }}
+                      scene={preview?.zone_suggestions}
+                      onDraftChange={setPendingZoneEdits} onPreviewExpired={refreshPreview}
+                      savedMapReview={reviewMap && {
+                        config: reviewMap,
+                        onApply: () => {
+                          setZones(reviewMap.zones);
+                          setUsingCameraMap(true);
+                          setReviewingCameraMap(false);
+                        },
+                        onCancel: () => setReviewingCameraMap(false),
+                      }} />
+                  </>
                 ) : <section className="zone-editor" role="status"><h2>{previewError || "Loading the zone preview..."}</h2></section>}
                 {previewError && <button className="button button-secondary" type="button" onClick={() => void refreshPreview()}>Retry preview</button>}
                 {previewUrl && <div className="start-row">
                   <p>{pendingZoneEdits ? "Save or clear your draft before starting." : zones.length ?
                     `${zones.length} saved ${zones.length === 1 ? "zone" : "zones"}` : "Save at least one zone to continue."}</p>
-                  <button className="button button-primary" type="button" disabled={!zones.length || pendingZoneEdits || startBusy}
+                  <button className="button button-primary" type="button" disabled={cannotStart}
                     onClick={() => void startAnalysis()}>{startBusy ? "Starting..." : "Start analysis"}</button>
                 </div>}
                 {startMessage && <p className="status-note" role="status">{startMessage}</p>}

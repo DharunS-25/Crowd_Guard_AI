@@ -9,6 +9,7 @@ import os
 import tempfile
 import time
 from collections import defaultdict, deque
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Sequence
@@ -225,13 +226,28 @@ def run_analysis(
             descriptors = [adapter.descriptor() for adapter in adapter_list]
             policy = DecisionPolicy.load(policy_path or DEFAULT_POLICY_PATH).bind(descriptors)
             preview = PreviewPublisher(run_id, policy, request.zones, publish_preview) if publish_preview else None
-            processing = process_video(
-                request,
-                detector,
-                progress=progress,
-                is_cancelled=check_control,
-                on_sample=preview,
-            )
+            # Restrict refinement to reviewed geometry. The independent preview
+            # detector must never change a proposed layout when this is enabled.
+            if os.getenv("CROWDGUARD_DENSE_DETECTION") == "1" and hasattr(detector, "enable_dense_detection"):
+                detector.enable_dense_detection([zone.points for zone in request.zones])
+            adaptive = (os.getenv("CROWDGUARD_ADAPTIVE_SAMPLING") == "1"
+                        and hasattr(detector, "enable_adaptive_sampling"))
+            if adaptive:
+                detector.enable_adaptive_sampling()
+            with detector.recording() if hasattr(detector, "recording") else nullcontext():
+                processing = process_video(
+                    request,
+                    detector,
+                    progress=progress,
+                    is_cancelled=check_control,
+                    on_sample=preview,
+                )
+            if adaptive:
+                logging.getLogger(__name__).info("Reused identical detector crops=%d", detector.reused_crops)
+            if hasattr(detector, "dense_views"):
+                logging.getLogger(__name__).info(
+                    "Dense detection run=%s refinement views=%d", run_id, detector.dense_views,
+                )
             check_control()
 
             begin_stage("features")

@@ -5,7 +5,7 @@ import { basename, join } from "node:path";
 
 import type { Page, Route } from "@playwright/test";
 
-const APP_ORIGIN = "http://127.0.0.1:4183";
+const APP_ORIGIN = process.env.CROWDGUARD_E2E_APP_ORIGIN ?? "http://127.0.0.1:4183";
 const API_ORIGIN = "http://api.crowdguard.test";
 const S3_ORIGIN = "https://s3.crowdguard.test";
 const PART_SIZE = 5 * 1024 * 1024;
@@ -22,9 +22,21 @@ export interface FakeHarnessOptions {
   unknownRisk?: boolean;
   incidentClipCount?: number;
   capacityExample?: boolean;
-  holdAt?: "queued" | "processing";
+  holdAt?: "validating" | "queued" | "processing";
+  worker?: "offline" | "validation-only" | "analysis-only" | "unavailable";
+  analysisUnavailable?: boolean;
+  updateAgeMs?: number;
   firstArtifactExpires?: string;
+  noCrowd?: boolean;
 }
+
+type FixtureCameraQuality = {
+  sampled_frames: number;
+  flags: Array<"dark" | "blurred" | "obstructed" | "view_changed" | "unavailable">;
+  fingerprint: string | null;
+  width: number;
+  height: number;
+};
 
 interface UploadedPart {
   part_number: number;
@@ -74,6 +86,8 @@ export class FakeCrowdGuardHarness {
   readonly objectKeys = new Set<string>();
   readonly auditRows: Array<{ event: string; analysis_id: string; owner_id: string; url?: string }> = [];
   readonly zoneConfigs = new Map<string, Array<{ zone_id: string }>>();
+  readonly savedCameraConfigs = new Map<string, Record<string, unknown>>();
+  cameraQuality?: FixtureCameraQuality;
   readonly statusObservations: Array<{ analysis_id: string; status: string }> = [];
   readonly successfulPartPuts = new Map<number, number>();
   previewCalls = 0;
@@ -184,11 +198,24 @@ export class FakeCrowdGuardHarness {
       return this.notFound(route);
     }
     if (path === "/uploads" && method === "POST") return this.createUpload(route);
+    if (path === "/runtime" && method === "GET") {
+      const mode = this.options.worker;
+      if (mode === "unavailable") return this.respond(route, 503, { code: "UNAVAILABLE" });
+      const online = mode !== "offline";
+      return this.respond(route, 200, {
+        online, validation_ready: online && mode !== "analysis-only", analysis_ready: online && mode !== "validation-only",
+      });
+    }
     if (pieces[0] === "uploads" && pieces.length === 2 && method === "GET") return this.getUpload(route, pieces[1]);
     if (pieces[0] === "uploads" && pieces.length === 2 && method === "DELETE") return this.abortUpload(route, pieces[1]);
     if (pieces[0] === "uploads" && pieces[2] === "part-urls" && method === "POST") return this.partUrls(route, pieces[1]);
     if (pieces[0] === "uploads" && pieces[2] === "complete" && method === "POST") return this.completeUpload(route, pieces[1]);
     if (path === "/zone-configs" && method === "POST") return this.createZoneConfig(route);
+    if (path === "/zone-configs" && method === "GET") {
+      const limit = Number(url.searchParams.get("limit") ?? 50);
+      const offset = Number(url.searchParams.get("offset") ?? 0);
+      return this.respond(route, 200, [...this.savedCameraConfigs.values()].slice(offset, offset + limit));
+    }
     if (path === "/analyses" && method === "GET") {
       const status = url.searchParams.get("status");
       const limit = Number(url.searchParams.get("limit") ?? 50);
@@ -202,7 +229,15 @@ export class FakeCrowdGuardHarness {
     if (pieces[0] === "analyses" && pieces[2] === "cancel" && method === "POST") return this.cancelAnalysis(route, pieces[1]);
     if (pieces[0] === "analyses" && pieces[2] === "preview-frame" && method === "GET") {
       this.previewCalls += 1;
-      return this.respond(route, 200, { analysis_id: pieces[1], url: `${S3_ORIGIN}/preview/${pieces[1]}`, expires_at: new Date(Date.now() + 300_000).toISOString() });
+      return this.respond(route, 200, { analysis_id: pieces[1], url: `${S3_ORIGIN}/preview/${pieces[1]}`,
+        expires_at: new Date(Date.now() + 300_000).toISOString(),
+        camera_quality: this.cameraQuality,
+        zone_suggestions: { sampled_frames: 7, zones: this.options.noCrowd ? [] : [
+          { zone_id: "auto-1", points: [[.1,.2],[.36,.15],[.44,.4],[.28,.44],[.08,.36]] },
+          { zone_id: "auto-2", points: [[.56,.13],[.75,.17],[.86,.48],[.64,.43]] },
+          { zone_id: "auto-3", points: [[.33,.58],[.57,.53],[.75,.88],[.25,.92]] },
+        ] },
+      });
     }
     if (pieces[0] === "analyses" && pieces[2] === "results" && method === "GET") return this.results(route, pieces[1]);
     if (pieces[0] === "analyses" && pieces[2] === "incident-reviews") {
@@ -384,16 +419,19 @@ export class FakeCrowdGuardHarness {
     }
     const configId = `zc_${++this.nextId}`;
     this.zoneConfigs.set(configId, body.zones);
-    return this.respond(route, 201, {
+    const config = {
       ...body,
       id: configId,
       version: 1,
       sha256: "config-sha256",
       created_at: new Date().toISOString(),
-    });
+    };
+    this.savedCameraConfigs.set(configId, config);
+    return this.respond(route, 201, config);
   }
 
   private async getAnalysis(route: Route, analysisId: string): Promise<void> {
+    if (this.options.analysisUnavailable) return this.respond(route, 503, { code: "UNAVAILABLE" });
     const session = this.sessionByAnalysis(analysisId);
     if (!session) return this.notFound(route);
     session.analysisCalls += 1;
@@ -407,6 +445,8 @@ export class FakeCrowdGuardHarness {
       session.errorCode = validationError;
       this.objectKeys.delete(`uploads/${session.analysis_id}/source`);
       this.auditRows.push({ event: "upload.rejected", analysis_id: session.analysis_id, owner_id: "owner-a" });
+    } else if (session.status === "validating" && this.options.holdAt === "validating") {
+      stage = "probe";
     } else if (session.status === "validating" && session.analysisCalls >= 2) {
       status = "ready";
       session.status = "ready";
@@ -439,7 +479,9 @@ export class FakeCrowdGuardHarness {
       }
     }
     this.statusObservations.push({ analysis_id: analysisId, status });
-    return this.respond(route, 200, this.analysisPayload(session, status, stage, progress));
+    const payload = this.analysisPayload(session, status, stage, progress);
+    if (this.options.updateAgeMs) payload.updated_at = new Date(Date.now() - this.options.updateAgeMs).toISOString();
+    return this.respond(route, 200, payload);
   }
 
   private analysisPayload(session: UploadSession, status: string, stage: string | null, progress: number) {

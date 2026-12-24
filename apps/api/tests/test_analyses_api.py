@@ -314,12 +314,32 @@ def test_zone_config_create_list_get_and_invalid_polygon(api_environment):
     assert invalid.status_code == 422 and invalid.json()["code"] == "ZONE_CONFIG_INVALID"
 
 
+def test_camera_reference_is_validated_and_survives_zone_listing(api_environment):
+    client, *_ = api_environment
+    ref = {"width": 1600, "height": 900, "fingerprint": "af" * 32}
+    payload = {**_valid_zone_payload(), "camera_reference": ref}
+    response = client.post("/api/v1/zone-configs", headers=OWNER, json=payload)
+    assert response.status_code == 201
+    assert response.json()["camera_reference"] == ref
+    assert client.get("/api/v1/zone-configs", headers=OWNER).json()[0]["camera_reference"] == ref
+    ref["fingerprint"] = "not-a-view"
+    assert client.post("/api/v1/zone-configs", headers=OWNER, json=payload).status_code == 422
+
+
 def test_preview_frame_is_presigned_only_for_owned_analysis(api_environment, monkeypatch):
     client, database, object_store, _config = api_environment
     analysis_id = _ready_analysis(client, database)
     _patch_store_io(monkeypatch, object_store)
     preview_key = f"analyses/{analysis_id}/preview.jpg"
     object_store.objects[preview_key] = {"content_length": 12}
+    repo = AnalysisRepository(database)
+    source = repo.get(owner_id="owner-a", analysis_id=analysis_id)["source"]
+    draft = {"zone_id": "auto-1", "points": [[.2, .3], [.4, .2], [.6, .8], [.1, .7]]}
+    quality = {"sampled_frames": 7, "width": 1600, "height": 900, "flags": ["dark"], "fingerprint": "af" * 32}
+    assert repo.transition(owner_id="owner-a", analysis_id=analysis_id, expected_status="ready",
+                           new_status="ready", source={**source, "camera_quality": quality, "zone_suggestions": {
+                               "sampled_frames": 7, "zones": [draft],
+                           }})
 
     response = client.get(f"/api/v1/analyses/{analysis_id}/preview-frame", headers=OWNER)
     foreign = client.get(
@@ -327,6 +347,8 @@ def test_preview_frame_is_presigned_only_for_owned_analysis(api_environment, mon
     )
 
     assert response.status_code == 200 and response.json()["analysis_id"] == analysis_id
+    assert response.json()["zone_suggestions"]["zones"][0]["points"] == draft["points"]
+    assert response.json()["camera_quality"] == quality
     assert "https://s3.example.test/" in response.json()["url"]
     assert foreign.status_code == 404
 
@@ -359,6 +381,35 @@ def test_review_queue_scopes_escalations_and_detects_conflicts(api_environment, 
     assert client.get(path, headers=OWNER).status_code == 404
     with database.connect() as conn:
         assert not conn.execute("SELECT 1 FROM incident_reviews").fetchall()
+
+
+def test_two_recordings_keep_same_window_reviews_and_artifacts_private(api_environment, monkeypatch):
+    client, database, store, _ = api_environment
+    _patch_store_io(monkeypatch, store)
+    # Intentionally collide on run ID, camera, window and zone across the analyses.
+    foreign = {"X-Owner-ID": "owner-b"}
+    for key in ("east", "west"):
+        _seed_completed(client, database, store, analysis_id=key, with_clips=True, levels=["HIGH"])
+        base = f"/api/v1/analyses/{key}"
+        edit = dict(run_id="run-a", zone_id="A", window_index=0, revision=0,
+                    status="reviewed", note=f"Reviewed {key}")
+        path = base + "/incident-reviews"
+        assert client.post(path, headers=OWNER, json=edit).status_code == 200
+        assert client.get(path, headers=foreign).status_code == 404
+        assert client.post(path, headers=foreign, json={**edit, "revision": 1, "note": "changed"}).status_code == 404
+        for artifact in ("results.json", "manifest.json", "incident_clips.zip"):
+            url = f"{base}/artifacts/{artifact}"
+            assert client.get(url, headers=foreign).status_code == 404
+            assert f"/{key}/runs/run-a/{artifact}?" in client.get(url, headers=OWNER).json()["url"]
+
+    for key in ("east", "west"):
+        base = f"/api/v1/analyses/{key}"
+        reviews = client.get(base + "/incident-reviews", headers=OWNER).json()
+        assert [(item["note"], item["revision"]) for item in reviews] == [(f"Reviewed {key}", 1)]
+        assert client.delete(base, headers=OWNER).status_code == 204
+        assert client.get(base + "/incident-reviews", headers=OWNER).status_code == 404
+        assert client.get(base + "/artifacts/incident_clips.zip", headers=OWNER).status_code == 404
+    assert not store.objects
 
 
 def test_incident_download_requires_owner_and_registered_archive(api_environment, monkeypatch):

@@ -55,6 +55,7 @@ def probe_video(
     settings: ProbeSettings | None = None,
     *,
     progress: Callable[[int, int], None] | None = None,
+    scene_samples: list[np.ndarray] | None = None,
 ) -> ProbeResult:
     """Inspect file signature, decode every frame, and retain the first frame.
 
@@ -103,6 +104,12 @@ def probe_video(
 
         max_frames = max(1, int(math.ceil(settings.max_duration_s * fps)))
 
+        # Reported counts are only hints for spacing samples, never validation.
+        sample_indices = set()
+        if scene_samples is not None:
+            estimate = capture.get(cv2.CAP_PROP_FRAME_COUNT)
+            count = min(int(estimate), max_frames) if math.isfinite(estimate) and estimate > 0 else max_frames
+            sample_indices = set(np.linspace(1, count, 7, dtype=int))
         preview = None
         decoded = 0
         last_update = time.monotonic()
@@ -110,16 +117,23 @@ def probe_video(
             progress(0, max_frames)
         # grab() still advances the decoder through every frame (including
         # inter-frame dependencies). Only retrieve() converts pixels into a BGR
-        # array; that conversion/copy is unnecessary after the preview.
+        # array; skip conversion outside the preview and selected samples.
         while capture.grab():
             decoded += 1
             if decoded > max_frames:
                 raise MediaProbeError("UPLOAD_REJECTED_DURATION", "Video exceeds the configured duration limit")
-            if preview is None:
+            if preview is None or decoded in sample_indices:
                 ok, frame = capture.retrieve()
                 if not ok or frame is None or frame.size == 0:
-                    raise MediaProbeError("UPLOAD_REJECTED_CORRUPT", "Video contains an undecodable frame")
-                preview = frame.copy()
+                    if preview is None:
+                        raise MediaProbeError("UPLOAD_REJECTED_CORRUPT", "Video contains an undecodable frame")
+                else:
+                    if preview is None:
+                        preview = frame.copy()
+                    if scene_samples is not None:
+                        scale = min(1.0, 1280 / max(frame.shape[:2]))
+                        size = tuple(max(1, round(n * scale)) for n in frame.shape[1::-1])
+                        scene_samples.append(cv2.resize(frame, size, interpolation=cv2.INTER_AREA))
             if progress:
                 now = time.monotonic()
                 if now - last_update >= 2.0:

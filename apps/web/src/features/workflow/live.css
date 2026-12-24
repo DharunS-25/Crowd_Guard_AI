@@ -11,6 +11,10 @@
 .live-frame span { position: absolute; left: 10px; bottom: 10px; background: #061624db; padding: 3px 9px; border-radius: 5px; font-variant-numeric: tabular-nums; }
 .live-feed section { padding: 18px; }
 .live-table { overflow-x: auto; }
+.live-page .workspace-header { flex-wrap: wrap; gap: 12px; }
+.live-feed header > div, .live-grid > * { min-width: 0; }
+.live-page .live-table:focus-visible { outline-offset: 1px; }
+.live-options input { flex-shrink: 0; }
 .live-table table { min-width: 100%; width: 100%; border-collapse: collapse; text-align: left; font-variant-numeric: tabular-nums; }
 .live-table :is(th,td) { padding: 10px 6px; }
 .live-table th { color: #506879; font-size: 12px; white-space: nowrap; }

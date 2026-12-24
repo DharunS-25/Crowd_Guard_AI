@@ -1,5 +1,6 @@
-import type { AnalysisStatusResponse } from "../../api";
-import { buildWorkflowSnapshot } from "./workflow";
+import { useEffect, useMemo, useState } from "react";
+import { createApi, type AnalysisStatusResponse } from "../../api";
+import { buildWorkflowSnapshot, workflowHealth, type WorkerRuntime } from "./workflow";
 
 interface WorkflowPageProps {
   analysis: AnalysisStatusResponse | null;
@@ -19,26 +20,88 @@ const STATE_LABELS = {
   cancelled: "Cancelled",
 } as const;
 
-export function WorkflowPage({ analysis, pollError, workerNotice, refreshing, onRefresh }: WorkflowPageProps) {
+// The parent supplies the analysis poll and a display-only worker notice.
+// Fetch structured capability flags only while the workflow needs them.
+function useWorkerHealth(job: string | null) {
+  const api = useMemo(() => createApi(), []);
+  const [revision, setRevision] = useState(0);
+  const [reading, setReading] = useState<{ job: string; value: WorkerRuntime | null }>();
+  useEffect(() => {
+    if (!job) {
+      setReading(undefined);
+      return;
+    }
+    let active = true;
+    let timer: number;
+    let watchdog: number;
+    async function poll() {
+      let expired = false;
+      const publish = (value: WorkerRuntime | null) => {
+        if (!active || expired) return;
+        window.clearTimeout(watchdog);
+        setReading({ job: job!, value });
+        timer = window.setTimeout(poll, 5000);
+      };
+      watchdog = window.setTimeout(() => {
+        publish(null);
+        expired = true;
+      }, 8000);
+      try {
+        publish(await api.getRuntime());
+      } catch {
+        publish(null);
+      }
+    }
+    void poll();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      window.clearTimeout(watchdog);
+    };
+  }, [api, job, revision]);
+  return {
+    runtime: reading?.job === job ? reading.value : undefined,
+    refresh: () => setRevision((n) => n + 1),
+  };
+}
+
+export function WorkflowPage({ analysis, pollError, refreshing, onRefresh }: WorkflowPageProps) {
   const snapshot = buildWorkflowSnapshot(analysis);
+  const active = analysis && ["queued", "validating", "processing"].includes(analysis.status);
+  const worker = useWorkerHealth(active ? analysis.analysis_id : null);
+  const health = workflowHealth(snapshot, worker.runtime, Boolean(pollError));
+  const linked = Boolean(new URLSearchParams(window.location.search).get("analysis"));
+  const refresh = () => {
+    if (refreshing) return;
+    worker.refresh();
+    onRefresh();
+  };
 
   return (
     <section className="workflow-page" id="monitor" aria-labelledby="workflow-page-title">
       <div className="workspace-header workflow-page-header">
         <div>
-          <p className="eyebrow">LIVE WORKFLOW</p>
-          <h2 id="workflow-page-title">See where the video is</h2>
-          <p className="muted">Each step reflects the latest analysis status reported by the server.</p>
+          <p className="eyebrow">WORKFLOW</p>
+          <h2 id="workflow-page-title">Video progress</h2>
         </div>
         <div className="workflow-page-actions">
-          <button className="button button-secondary" type="button" onClick={onRefresh} disabled={!analysis || refreshing}>
-            {refreshing ? "Refreshing…" : "Refresh status"}
-          </button>
-          <a className="button button-primary" href="#workspace">Open workspace</a>
+          <a className="button button-primary" href="#workspace">{analysis?.status === "completed" ? "View results" : "Open workspace"}</a>
         </div>
       </div>
 
-      {!analysis ? (
+      {health && (
+        <div className={`workflow-health health-${health.kind}`}>
+          <div role="status" aria-atomic="true">
+            <strong>{health.title}</strong>
+            <p>{health.detail}</p>
+          </div>
+          <button className="button button-secondary" type="button" onClick={refresh} disabled={refreshing}>
+            {refreshing ? "Refreshing…" : "Refresh status"}
+          </button>
+        </div>
+      )}
+      {!analysis && linked && !pollError && <p role="status">Loading video status…</p>}
+      {!analysis ? !pollError && !linked && (
         <section className="workflow-empty">
           <span className="workflow-empty-icon" aria-hidden="true">↑</span>
           <h3>No active video analysis</h3>
@@ -56,25 +119,12 @@ export function WorkflowPage({ analysis, pollError, workerNotice, refreshing, on
             <div className="workflow-run-status">
               <span className={`status-pill status-pill-${analysis.status}`}>{analysis.status.replaceAll("_", " ")}</span>
               <small>
-                {snapshot.updatedAt
-                  ? `Last server update ${snapshot.ageMs === null ? "" : `${formatAge(snapshot.ageMs)} ago`} · ${new Date(snapshot.updatedAt).toLocaleString()}`
+                {snapshot.updatedAt && snapshot.ageMs !== null
+                  ? `Last server update ${formatAge(snapshot.ageMs)} ago · ${new Date(snapshot.updatedAt).toLocaleString()}`
                   : "The server has not reported an update time."}
               </small>
             </div>
           </section>
-
-          {workerNotice && <p className="muted" role="status">{workerNotice}</p>}
-          {snapshot.stallMessage && (
-            <div className="workflow-stall-alert" role="alert">
-              <strong>Processing appears stalled</strong>
-              <p>{workerNotice?.startsWith('Worker online')
-                ? 'The worker is online, but this job has no recent progress update. It may be waiting on storage or a slow processing stage.'
-                : snapshot.stallMessage}</p>
-              <p>Upload has been accepted. Check that the CrowdGuard worker is running, can reach the job database and can read the private S3 object, then refresh this status.</p>
-            </div>
-          )}
-
-          {pollError && <p className="inline-error" role="status">Status connection interrupted: {pollError}. Automatic retry is active.</p>}
 
           {analysis.status === "failed" && (
             <div className="inline-error workflow-failure" role="alert">
@@ -99,24 +149,30 @@ export function WorkflowPage({ analysis, pollError, workerNotice, refreshing, on
               </div>
             )}
             <ol className="workflow-timeline">
-              {snapshot.steps.map((step, index) => (
-                <li key={step.id} className={`workflow-timeline-step step-${step.state}`}>
+              {snapshot.steps.map((step, index) => {
+                const current = ["stalled", "waiting", "current"].includes(step.state) && active;
+                const state = current && health?.kind !== "stale" && health?.kind !== "running" && health?.kind !== "validating"
+                  ? "waiting" : step.state;
+                const label = current && state === "waiting" && health?.kind !== "queued"
+                  ? (health?.kind === "offline" || health?.kind === "unready" ? "Waiting for worker" : "Last known stage")
+                  : STATE_LABELS[state];
+                return (
+                <li key={step.id} className={`workflow-timeline-step step-${state}`}>
                   <span className="workflow-step-marker" aria-hidden="true">{step.state === "complete" ? "✓" : String(index + 1).padStart(2, "0")}</span>
                   <div className="workflow-step-copy">
                     <div className="workflow-step-heading">
                       <h3>{step.title}</h3>
-                      <span className={`workflow-step-state state-${step.state}`}>{STATE_LABELS[step.state]}</span>
+                      <span className={`workflow-step-state state-${state}`}>{label}</span>
                     </div>
                     <p>{step.description}</p>
                   </div>
                 </li>
-              ))}
+                );
+              })}
             </ol>
           </section>
 
-          <p className="workflow-disclaimer">
-            Worker availability uses a separate heartbeat. Stage progress reflects the latest analysis update; an online worker can still be waiting on storage or processing a slow stage.
-          </p>
+          {active && <p className="workflow-disclaimer">Refresh checks the current job without starting another analysis.</p>}
         </>
       )}
     </section>

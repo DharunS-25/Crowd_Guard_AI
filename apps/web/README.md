@@ -14,13 +14,17 @@ The UI covers MP4, MOV and AVI uploads, resumable multipart transfer, frame-base
 ## Zone creation
 
 For a ready video, choose **Draw manually** to place polygon corners, name the
-zone and save it. Choose **Automatic layout** to preview 2–6 vertical grid regions,
-then accept or discard the drafts. This is geometric layout generation; it does
-not detect walkways, doors or exits from video pixels. Accepted regions are editable:
-use **Edit** to change the ID or clear/undo corners and redraw the boundary.
-Review floor boundaries and remove overlapping saved zones before starting analysis.
-Suggestions do not assign capacity or risk levels. The original source aspect ratio
-is retained in the preview so drawn coordinates align with the saved polygons.
+zone and save it. For newly validated fixed-camera recordings, choose
+**Automatic layout → Preview suggestions** to see up to six polygons based on
+recurring person detections and long, stationary edges. Uncheck unwanted regions
+and accept the remaining drafts. Each region can cover people appearing later in
+the recording, even if the first frame shows empty floor.
+
+Use **Edit** to rename a zone, select a corner and click its new position, or
+choose **Move corner** and use the canvas arrow keys and Enter. Verify boundaries
+and provide the measured area and source for that exact polygon before relying on
+density estimates. The tool cannot identify exits or determine floor areas.
+Draw manually for older videos, changing viewpoints, missed crowds or empty areas.
 
 ## Checks
 

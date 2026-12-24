@@ -84,3 +84,65 @@ def test_banner_is_always_drawn():
     polygons = {z: pixel_polygon(p, 400, 200) for z, p in ZONES.items()}
     out = OverlayRenderer(_manifest(), polygons).render(frame, frame_index=22, tracks=[])
     assert not np.array_equal(out[0:16, :], frame[0:16, :])  # banner strip at the top
+
+
+def test_zone_fill_matches_original_opencv_rounding_and_hatching():
+    import cv2
+    from crowdguard.overlay import _shade_zone
+
+    rng = np.random.default_rng(6)
+    for shape in ((1, 1), (7, 19), (43, 287)):
+        h, w = shape
+        image = rng.integers(0, 256, (h + 2, w + 8, 3), dtype=np.uint8)
+        mask = rng.integers(0, 2, shape, dtype=np.uint8) * 255
+        hatch = (mask != 0) & (np.indices(shape).sum(axis=0) % 3 == 0)
+        for token, color in PALETTE.items():
+            unknown = token == "risk-unknown"
+            for alpha in (0, .35, .5, 1):
+                expected, actual = image.copy(), image.copy()
+                view = expected[1:-1, 3:3+w]
+                if alpha:
+                    layer = np.full_like(view, color)
+                    cv2.copyTo(cv2.addWeighted(view, 1 - alpha, layer, alpha, 0), mask, view)
+                if unknown:
+                    view[hatch] = (.6 * view[hatch] + .4 * np.asarray(color)).astype(np.uint8)
+                _shade_zone(actual[1:-1, 3:3+w], mask, hatch, color, alpha, unknown)
+                np.testing.assert_array_equal(actual, expected)
+
+
+def test_unknown_fill_reuses_color_buffer_for_hatching(monkeypatch):
+    import cv2
+    from crowdguard.overlay import _shade_zone
+
+    buffers = []
+    blend, lookup = cv2.addWeighted, cv2.LUT
+
+    def observe_blend(region, weight, layer, *args):
+        buffers.append(layer)
+        return blend(region, weight, layer, *args)
+
+    def observe_lookup(region, lut, *, dst):
+        result = lookup(region, lut, dst=dst)
+        assert result is dst is buffers[0]
+        return result
+
+    monkeypatch.setattr(cv2, "addWeighted", observe_blend)
+    monkeypatch.setattr(cv2, "LUT", observe_lookup)
+    region = np.zeros((1080, 1160, 3), dtype=np.uint8)
+    mask = np.full(region.shape[:2], 255, dtype=np.uint8)
+    _shade_zone(region, mask, mask != 0, PALETTE["risk-unknown"], .35, True)
+    assert len(buffers) == 1 and np.all(region == 78)
+
+
+def test_overlay_survives_shape_and_risk_changes_without_retaining_frames():
+    import weakref
+    polygons = {z: pixel_polygon(p, 400, 200) for z, p in ZONES.items()}
+    renderer = OverlayRenderer(_manifest(), polygons)
+    for width, index in [(401, 2), (401, 12), (400, 22), (399, 14)]:
+        frame = np.full((200, width, 3), 90, dtype=np.uint8)
+        reference = weakref.ref(frame)
+        rendered = renderer.render(frame, frame_index=index)
+        np.testing.assert_array_equal(rendered, OverlayRenderer(_manifest(), polygons).render(frame, frame_index=index))
+        assert np.all(frame == 90)
+        del frame
+        assert reference() is None

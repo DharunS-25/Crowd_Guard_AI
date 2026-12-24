@@ -9,6 +9,8 @@ import { countReview } from "./countReview";
 import { capacityReview, outcomeText, outlookText } from "./capacity";
 import { askVideo, type VideoAnswer } from "./askVideo";
 import { IncidentQueue } from "./IncidentQueue";
+import { RecordingTimeline } from "./RecordingTimeline";
+import { recordingTimeline } from "./timeline";
 import { formatRisk, formatTime } from "./incidentReview";
 
 const ARTIFACTS: ArtifactName[] = [
@@ -33,6 +35,7 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
   const [downloading, setDownloading] = useState<ArtifactName | null>(null);
   const [videoRefreshTried, setVideoRefreshTried] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const pendingSeek = useRef<number | null>(null);
   const audioRef = useRef<AudioContext | null>(null);
   const clipSource = useRef<AudioBufferSourceNode | undefined>(undefined);
   const lastPlayedTime = useRef<number | null>(null);
@@ -110,6 +113,7 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
   const riskReadiness = explainRiskReadiness(sortedWindows.filter(row => row.assessment.level === 'INSUFFICIENT_DATA').flatMap(row => [...(row.assessment.reason_codes ?? []), ...(row.data_quality.warnings ?? [])]));
   const review = useMemo(() => countReview(sortedWindows), [sortedWindows]);
   const capacityEvents = useMemo(() => capacityReview(sortedWindows), [sortedWindows]);
+  const timeline = useMemo(() => recordingTimeline(sortedWindows, capacityEvents), [sortedWindows, capacityEvents]);
   const missed = capacityEvents.filter(event => event.outcome === "No advance warning").length;
   const { peak, rises, score } = review;
   const largest = rises[0];
@@ -138,7 +142,11 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
     setSelectedZone(zone);
     setPlaybackTime(time);
     const video = videoRef.current;
-    if (video) video.currentTime = time;
+    if (!video || !video.readyState || video.error || pendingSeek.current !== null) {
+      pendingSeek.current = time;
+    } else {
+      video.currentTime = time;
+    }
   };
 
   const seekTo = (row: ZoneWindowResult, atEnd = false) => {
@@ -247,8 +255,8 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
       ...highlights.map(h => `${formatRisk(h.level, densityTiers)} · ${h.zone} · ${formatTime(h.start)}–${formatTime(h.end)}`),
       ...(!highlights.length ? ["No elevated intervals recorded. Review any missing risk data separately."] : []),
       ...(capacityEvents.length ? ["", "Experimental capacity review · outcomes use tracked counts",
-        ...capacityEvents.map(({ row, outcome }) =>
-          `${row.zone_id} · ${formatTime(row.window.end_s)} · ${outlookText(row.capacity_outlook!)} · ${outcomeText(row, outcome)}`)] : []),
+        ...capacityEvents.map(({ row, outcome, explanation }) =>
+          `${row.zone_id} · ${formatTime(row.window.end_s)} · ${outlookText(row.capacity_outlook!)} · ${outcomeText(row, outcome)} · ${explanation}`)] : []),
       ...(trend ? ["", "Experimental next-window count forecast", trend.model_id + " " + trend.model_version,
         comparison, `${score.ties} tied predictions excluded. Scores compare with detector counts only.`] : []),
     ];
@@ -279,9 +287,16 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
                 id="annotated-video"
                 src={videoUrl}
                 controls
+                tabIndex={0}
                 aria-label="Annotated crowd analysis video"
                 playsInline
                 preload="metadata"
+                onLoadedMetadata={({ currentTarget }) => {
+                  if (pendingSeek.current !== null) {
+                    currentTarget.currentTime = pendingSeek.current;
+                    pendingSeek.current = null;
+                  }
+                }}
                 onTimeUpdate={(event) => updatePlayback(event.currentTarget)}
                 onPlaying={(event) => updatePlayback(event.currentTarget)}
                 onSeeking={({ currentTarget }) => {
@@ -291,7 +306,8 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
                   if (span && Math.abs(currentTarget.currentTime - span.start) > 0.25) replaySpan.current = null;
                 }}
                 onPause={() => { replaySpan.current = null; }}
-                onError={() => {
+                onError={({ currentTarget }) => {
+                  pendingSeek.current ??= currentTarget.currentTime;
                   if (!videoRefreshTried) {
                     setVideoRefreshTried(true);
                     void refreshVideo();
@@ -312,6 +328,12 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
             </div>}
           </div>
           <div className="video-caption"><span>Annotated video · overlays follow the stored zone windows</span><span>{playbackTime.toFixed(1)}s</span></div>
+          <RecordingTimeline events={timeline} zones={zoneIds} densityTiers={densityTiers} canSeek={Boolean(videoUrl)}
+            activeWindow={activeWindow}
+            onSeek={({ row }) => {
+              videoRef.current?.pause();
+              seekTo(row, true);
+            }} />
           {highlights.length > 0 && <IncidentQueue api={api} result={result} densityTiers={densityTiers}
             canPlay={Boolean(videoUrl)} onReplay={async row => {
               const video = videoRef.current;
@@ -398,14 +420,19 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
             </ul> : <p className="muted">No zone measurements at this playback time.</p>}
           </section>
           {capacityEvents.length > 0 && <details className="playback-alert-list capacity-history">
-            <summary>Capacity review · {capacityEvents.length - missed} warnings · {missed} unpredicted crossings</summary>
-            <p>Experimental estimates start at the window end. Outcomes compare later tracked counts with the limit. An unpredicted crossing means the count reached the limit without an advance warning, including during warm-up.</p>
-            <ul>{capacityEvents.map(({ row, outcome }) =>
-              <li key={row.zone_id + ":" + row.window.index}>
-                <button type="button" className="button button-quiet" disabled={!videoUrl} onClick={() => seekTo(row, true)}>
+            <summary>Capacity review · {capacityEvents.length - missed} {capacityEvents.length - missed === 1 ? "warning" : "warnings"} · {missed} {missed === 1 ? "unpredicted crossing" : "unpredicted crossings"}</summary>
+            <p>Experimental estimates use video time and tracked counts. Select a warning or crossing to inspect the recorded zone. Each crossing counts once.</p>
+            <ul>{capacityEvents.map(({ row, outcome, explanation }) =>
+              <li key={JSON.stringify([row.camera_id, row.zone_id, row.window.index])}>
+                <button type="button" className="button button-quiet" disabled={!videoUrl} onClick={() => {
+                  videoRef.current?.pause();
+                  seekTo(row, true);
+                  videoRef.current?.scrollIntoView({ block: "nearest" });
+                }}>
                   <strong>{row.zone_id} · {formatTime(row.window.end_s)}</strong>
                   <span>{outlookText(row.capacity_outlook!)}</span>
                   <span>{outcomeText(row, outcome)}</span>
+                  <span style={{ flexBasis: "100%", fontWeight: 400, lineHeight: 1.5 }}>{explanation}</span>
                 </button>
               </li>)}</ul>
           </details>}
@@ -467,9 +494,10 @@ export function ResultsPanel({ api, analysisId, replay = false }: ResultsPanelPr
                   {clipError && <p className="inline-error" role="alert">{clipError}</p>}
                 </div>
               </details>
-              <p className="playback-alert-state" role="status">{activeCautions.length
+              <p className="playback-alert-state" aria-live="off">{activeCautions.length
                 ? <><strong>Caution now</strong> {activeCautions.map(item => item.zone).join(", ")}</>
                 : lastAlert || (cautions.length ? "No zones at Caution at this time." : "No Caution intervals in this video.")}</p>
+              <span className="visually-hidden" role="status" aria-label="New replay alerts">{lastAlert}</span>
             </section>
           )}
         </div>

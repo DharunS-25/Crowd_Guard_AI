@@ -40,6 +40,7 @@ export interface CrowdGuardApi extends UploadApi {
   getRuntime(): Promise<Schemas['WorkerRuntimeStatus']>;
   listAnalyses(options?: { status?: AnalysisStatus; limit?: number; offset?: number }): Promise<AnalysisStatusResponse[]>;
   getAnalysis(analysisId: string): Promise<AnalysisStatusResponse>;
+  listZoneConfigs(options?: { limit?: number; offset?: number }): Promise<ZoneConfigResponse[]>;
   createZoneConfig(body: ZoneConfigCreate): Promise<ZoneConfigResponse>;
   startAnalysis(analysisId: string, zoneConfigId: string): Promise<AnalysisStatusResponse>;
   cancelAnalysis(analysisId: string): Promise<AnalysisStatusResponse>;
@@ -88,6 +89,7 @@ export function createApi(baseUrl = import.meta.env.VITE_API_BASE_URL || "http:/
       await request<void>(`/api/v1/uploads/${encodeURIComponent(uploadId)}`, { method: "DELETE" });
     },
     getAnalysis: (analysisId) => request(`/api/v1/analyses/${encodeURIComponent(analysisId)}`),
+    listZoneConfigs: ({ limit = 200, offset = 0 } = {}) => request(`/api/v1/zone-configs?limit=${limit}&offset=${offset}`),
     createZoneConfig: (body) => request("/api/v1/zone-configs", json(body)),
     startAnalysis: (analysisId, zoneConfigId) => client.startAnalysis(analysisId, zoneConfigId),
     cancelAnalysis: (analysisId) => request(`/api/v1/analyses/${encodeURIComponent(analysisId)}/cancel`, { method: "POST" }),

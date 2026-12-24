@@ -153,6 +153,31 @@ class ManifestIndex:
         raise KeyError(f"no overlay manifest entry for zone {zone_id!r}, frame {frame_index}")
 
 
+def _shade_zone(region, mask, hatch, color, alpha, unknown):
+    """Blend one polygon in place, preserving the original two rounding steps."""
+    layer = None
+    if alpha:
+        # OpenCV fills a packed BGR buffer without NumPy's per-pixel
+        # broadcasting. A separate blend destination preserves OpenCV
+        # rounding at the end of odd-width rows.
+        layer = np.empty_like(region, order="C")
+        height, width = region.shape[:2]
+        cv2.rectangle(layer, (0, 0), (width - 1, height - 1), color, cv2.FILLED)
+        blended = cv2.addWeighted(region, 1.0 - alpha, layer, alpha, 0.0)
+        cv2.copyTo(blended, mask, region)
+    if unknown:
+        # Hatching truncates instead of rounding. Calculate that transform
+        # for the 256 input values rather than gathering every masked pixel.
+        if region.dtype == np.uint8:
+            lut = (0.6 * np.arange(256)[:, None] + 0.4 * np.asarray(color)).astype(np.uint8)
+            # The color buffer can be reused after blending. With alpha zero
+            # OpenCV allocates the only scratch buffer for this zone.
+            shaded = cv2.LUT(region, lut.reshape(256, 1, 3), dst=layer)
+            cv2.copyTo(shaded, hatch.view(np.uint8), region)
+        else:
+            region[hatch] = (0.6 * region[hatch] + 0.4 * np.asarray(color)).astype(np.uint8)
+
+
 class OverlayRenderer:
     """Draw the zone assessment, tracks, and always-visible status banner."""
 
@@ -208,13 +233,7 @@ class OverlayRenderer:
             color = PALETTE[entry.palette_token]
             if zone_id in self._masks:
                 roi, mask, hatch = self._masks[zone_id]
-                region = out[roi]
-                if self.alpha:
-                    color_layer = np.full_like(region, color)
-                    blended = cv2.addWeighted(region, 1.0 - self.alpha, color_layer, self.alpha, 0.0)
-                    cv2.copyTo(blended, mask, region)
-                if entry.level is RiskLevel.INSUFFICIENT_DATA:
-                    region[hatch] = (0.6 * region[hatch] + 0.4 * np.asarray(color)).astype(np.uint8)
+                _shade_zone(out[roi], mask, hatch, color, self.alpha, entry.level is RiskLevel.INSUFFICIENT_DATA)
             cv2.polylines(out, [polygon], isClosed=True, color=color, thickness=2, lineType=cv2.LINE_AA)
 
         self._draw_tracks(out, tracks, entries)

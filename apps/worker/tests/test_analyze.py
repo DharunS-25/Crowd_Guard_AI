@@ -75,6 +75,79 @@ def _seed_analysis(tmp_path, context, *, frames=30, scenario=None, config=None):
     return scenario, config, zone_config
 
 
+@pytest.mark.parametrize("enabled", [False, True])
+def test_dense_refinement_is_opt_in_and_versioned_at_analysis_time(
+    tmp_path, worker_context, monkeypatch, enabled,
+):
+    class IndoorFixture(FakeDetector):
+        version = "fixture"
+
+        def enable_dense_detection(self, polygons):
+            assert self.calls == 0
+            assert [list(points) for points in polygons] == [zone.points for zone in config.zones]
+            self.version += "+dense-v1"
+
+    if enabled:
+        monkeypatch.setenv("CROWDGUARD_DENSE_DETECTION", "1")
+    else:
+        monkeypatch.delenv("CROWDGUARD_DENSE_DETECTION", raising=False)
+    scenario, config, _ = _seed_analysis(tmp_path, worker_context, frames=12)
+    detector = IndoorFixture(scenario)
+    result = run_analysis(
+        owner_id="owner-a", analysis_id="analysis-a", run_id="run-dense",
+        analyses=worker_context["analyses"], zones=worker_context["zones"],
+        artifacts=worker_context["artifacts"], object_store=worker_context["object_store"],
+        temp_root=worker_context["temp_root"], detector=detector,
+    )
+    manifest = json.loads(worker_context["object_store"].objects[
+        "analyses/analysis-a/runs/run-dense/manifest.json"
+    ])
+    assert manifest["schema_versions"]["detector"] == ("fixture+dense-v1" if enabled else "fixture")
+    assert detector.calls == 12
+    # More detailed boxes cannot substitute for a missing physical area.
+    assert result.results.windows
+    assert all(row.assessment.level is RiskLevel.INSUFFICIENT_DATA for row in result.results.windows)
+
+
+def test_extra_confirmed_body_crosses_critical_boundary_in_live_and_final_results(
+    tmp_path, worker_context, monkeypatch,
+):
+    # Exactly five per m² remains High. The sixth body enters at one second.
+    tracks = {i: lambda frame, i=i: (.12 * i, .6) for i in range(1, 6)}
+    tracks[6] = lambda frame: (.85, .6) if frame >= 10 else None
+    scenario = Scenario(n_frames=30, width=480, height=270, fps=10., tracks=tracks, blank_frames=(31, 31))
+    zone = ZoneDefinition(zone_id="test-zone", points=[(0., 0.), (1., 0.), (1., 1.), (0., 1.)],
+                          floor_area_m2=1., area_source="Synthetic boundary test")
+    _seed_analysis(tmp_path, worker_context, scenario=scenario,
+                   config=ZoneConfigCreate(name="Test", zones=[zone]))
+
+    class DenseFixture(FakeDetector):
+        enabled = False
+
+        def enable_dense_detection(self, polygons):
+            self.enabled = True
+
+        def track(self, frame):
+            boxes = super().track(frame)
+            return boxes if self.enabled else boxes[:5]
+
+    monkeypatch.setenv("CROWDGUARD_DENSE_DETECTION", "1")
+    previews = []
+    result = run_analysis(
+        owner_id="owner-a", analysis_id="analysis-a", run_id="run-boundary",
+        analyses=worker_context["analyses"], zones=worker_context["zones"],
+        artifacts=worker_context["artifacts"], object_store=worker_context["object_store"],
+        temp_root=worker_context["temp_root"], detector=DenseFixture(scenario),
+        publish_preview=previews.append,
+    )
+    levels = ["HIGH", "CRITICAL", "CRITICAL"]
+    assert [w.assessment.level.value for w in result.results.windows] == levels
+    assert [entry.level for entry in result.overlay_manifest.entries] == levels
+    assert [(e.zone_id, e.level, e.end_s) for e in previews[-1].events] == [
+        ("test-zone", "HIGH", 1), ("test-zone", "CRITICAL", 2),
+    ]
+
+
 def test_default_worker_publishes_forecasts_without_promoting_them_to_risk(tmp_path, worker_context):
     scenario, _, config = _seed_analysis(tmp_path, worker_context, frames=80)
     result = run_analysis(
@@ -393,6 +466,32 @@ def test_cancellation_cleans_only_this_run_and_marks_analysis_cancelled(tmp_path
     assert list(worker_context["temp_root"].rglob("*")) == []
 
 
+def test_cancel_during_overlay_stops_before_next_frame(tmp_path, worker_context, monkeypatch):
+    from crowdguard.overlay import OverlayRenderer
+
+    scenario, _, _ = _seed_analysis(tmp_path, worker_context)
+    drawn = []
+    original = OverlayRenderer.render
+
+    def render(self, frame, *, frame_index, tracks):
+        result = original(self, frame, frame_index=frame_index, tracks=tracks)
+        drawn.append(frame_index)
+        return result
+
+    monkeypatch.setattr(OverlayRenderer, "render", render)
+    with pytest.raises(AnalysisCancelled):
+        run_analysis(
+            owner_id="owner-a", analysis_id="analysis-a", run_id="cancel-overlay",
+            analyses=worker_context["analyses"], zones=worker_context["zones"],
+            artifacts=worker_context["artifacts"], object_store=worker_context["object_store"],
+            temp_root=worker_context["temp_root"], detector=FakeDetector(scenario),
+            is_cancelled=lambda: len(drawn) >= 3,
+        )
+    assert drawn == [0, 1, 2]
+    assert not any(k.startswith("analyses/analysis-a/") for k in worker_context["object_store"].objects)
+    assert not list(worker_context["temp_root"].rglob("*"))
+
+
 def test_encode_failure_cleans_run_and_persists_safe_error(tmp_path, worker_context, monkeypatch):
     scenario, _config, zone_config = _seed_analysis(tmp_path, worker_context)
 
@@ -495,8 +594,27 @@ def test_parallel_workers_publish_separate_previews_before_completion(tmp_path, 
     assert event["matched_signals"] == ["zone_density"]
     assert event["emitted_at_ms"] > 0
     assert monitor.read("owner-a")["jobs"] == []
-    for key in snapshots:
-        assert ctx["analyses"].get(owner_id="owner-a", analysis_id=key)["status"] == "completed"
+    assert len({snap["run_id"] for snap in snapshots.values()}) == 2
+    for key, snapshot in snapshots.items():
+        analysis = ctx["analyses"].get(owner_id="owner-a", analysis_id=key)
+        assert analysis["status"] == "completed"
+        assert analysis["result_run_id"] == snapshot["run_id"]
+        prefix = f"analyses/{key}/runs/{analysis['result_run_id']}/"
+        objects = ctx["object_store"].objects
+        result = json.loads(objects[prefix + "results.json"])
+        assert result["analysis_id"] == key
+        assert {row["zone_id"] for row in result["windows"]} == {key}
+        assert {row["assessment"]["level"] for row in result["windows"]} == {snapshot["zones"][0]["level"]}
+        assert bool(result["incident_clip_count"]) == bool(snapshot["events"])
+        if snapshot["events"]:
+            with zipfile.ZipFile(io.BytesIO(objects[prefix + "incident_clips.zip"])) as archive:
+                clips = json.loads(archive.read("incidents.json"))["clips"]
+                assert [(event["zone_id"], event["level"]) for clip in clips for event in clip["events"]] == [
+                    (key, "MEDIUM")
+                ]
+        else:
+            assert prefix + "incident_clips.zip" not in objects
+    assert not list(ctx["temp_root"].iterdir())
 
 
 def test_live_capacity_warning_does_not_raise_a_risk_alarm():

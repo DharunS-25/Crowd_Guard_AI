@@ -320,7 +320,7 @@ All routes are under `/api/v1`. Every route that takes `{analysis_id}` or `{uplo
 | `POST /uploads/{upload_id}/complete` | Verify and complete; idempotent |
 | `DELETE /uploads/{upload_id}` | Abort the upload and cancel the analysis |
 | `GET /analyses/{analysis_id}` | Status, stage, progress, error |
-| `GET /analyses/{analysis_id}/preview-frame` | Presigned GET for the preview frame, used to draw or check zones |
+| `GET /analyses/{analysis_id}/preview-frame` | Owner-scoped presigned first frame and optional `zone_suggestions` for operator review |
 | `POST /analyses/{analysis_id}/start` | `{zone_config_id}`; `ready → queued` |
 | `POST /analyses/{analysis_id}/cancel` | Cooperative cancel |
 | `GET /analyses/{analysis_id}/results` | `results.json` content (paginated by window if large) |
@@ -328,6 +328,48 @@ All routes are under `/api/v1`. Every route that takes `{analysis_id}` or `{uplo
 | `GET/POST /zone-configs`, `GET /zone-configs/{id}` | Versioned zone configs; validated polygons; capacity with a source and owner, or null |
 
 Polling is the MVP status mechanism. WebSocket push is deferred.
+
+### Fixed-camera zone suggestions [Current]
+
+During the existing validation decode the worker retains up to seven reduced
+frames in memory (long side at most 1280 px). A dedicated detector instance
+produces independent person boxes. The zone agent uses bottom-centre votes,
+stationary line segments and distance-transform regions to outline recurring
+groups. It checks a ten-second budget between detector calls. This cannot
+interrupt a single slow call. No second object download or full decode is needed.
+
+The worker stores draft geometry, setup diagnostics and sampling metadata under the analysis
+source record. The owner-scoped preview response carries optional
+`zone_suggestions` with method `crowd-footprints-v1`, `sampled_frames` and up
+to six normalized polygons. A missing value means unavailable or an older
+validation. Empty zones mean insufficient repeated observations. Manual
+drawing remains available in both cases. The browser excludes drafts touching
+saved zones and submits only accepted geometry through the usual zone config.
+These drafts have no semantic venue labels, area, capacity or risk. Camera
+cuts, heavy occlusion and moving viewpoints require manual review.
+
+### Recorded camera checks and reusable maps [Current]
+
+CG-27 reuses up to seven frames from the existing probe even without a person detector.
+The worker reduces each view to 384 × 216 grayscale. It flags a mean below 25
+as possible darkness, at least 70% nearly flat tiles (standard deviation below 3)
+as possible obstruction, and Laplacian variance below 20 as possible blur.
+It estimates motion between distributed matching ORB keypoints using a robust
+affine fit. Median corner displacement above 4% of the diagonal prompts review.
+These are setup heuristics. Scene cuts, brief occlusion and movement between samples
+can be missed. They neither assign a risk tier nor guarantee the view is usable.
+The owner-scoped preview returns optional `camera_quality` with source dimensions,
+sample count, flags and a 256-bit horizontal difference hash of the median view.
+Failure or missing metadata leaves manual drawing available.
+
+CG-17 stores an optional `camera_reference` (dimensions and compact hash)
+in the existing owner-scoped zone configuration JSON. Omit it when serializing
+legacy layouts to preserve their digests. The dashboard uses the latest saved
+registration per camera ID. Changed dimensions, more than 64 differing bits,
+unavailable checks or any flag prevent importing the map. A match is a review
+hint. Check outlines and separately reconfirm areas, limits, provenance and
+direction before importing. The hash cannot verify camera identity or area.
+Camera IDs are operator-provided. No cross-camera tracking is performed.
 
 ---
 
@@ -417,6 +459,48 @@ CPU mode and interactive frame callbacks retain serial processing.
 The separate training script forecasts the next density observation
 and never supplies live severity evidence. See the
 [benchmark and limitations](../testing/indoor-gpu-benchmark.md).
+
+### Local parallel processing [Current, optional experiments]
+
+The dev launcher treats `CROWDGUARD_WORKER_COUNT` as a job-slot budget.
+Independent processes remain the default. CG-14 uses `psutil` to pause new
+analysis claims on additional slots for five seconds at CPU or RAM usage
+of 90% or higher, or below 1 + slot index GiB of available RAM. Companion
+threads sharing the primary runtime use 1 + half the slot index GiB. The optional
+NVML check pauses at 95% GPU use or below slot index GiB of free VRAM on
+any NVIDIA adapter. Adapter indices differ from DirectML indices. These
+are conservative scheduling defaults. The primary slot, validation and
+existing leases remain available. Without host counters, secondary analysis
+waits. Without NVML, CPU and memory checks still apply. Set
+`CROWDGUARD_RESOURCE_SCHEDULING=0` to disable admission checks.
+
+CG-13 uses `CROWDGUARD_GPU_BATCH_SIZE=2` with indoor DirectML and at least two
+slots to share a worker process. The provider must pass a seeded numeric
+comparison and trackers must have independent ID allocators. A single
+session serializes individual requests and a separate session handles pairs.
+Each of two concurrent callers can wait up to 3 ms for a partner before
+falling back to single inference. A provider error disables further pairing.
+The run manifest tags the configured paired detector. Logs count actual
+paired GPU calls over each recording, so overlapping totals are not additive.
+Last-bit differences can change a detection near a threshold. Keep this
+opt-in until evaluated for the actual hardware and footage.
+
+CG-16 sets `CROWDGUARD_ADAPTIVE_SAMPLING=1` to cache at most two previous
+indoor detector input tensors and their outputs per recording. Only exactly
+equal tensors in the same crop may reuse inference. Decode, tracker updates,
+temporal windows, alert decisions and rendering still run in frame order.
+Moving footage may have no cache hits.
+
+### Browser voice queue [Current]
+
+CG-18 keeps the existing per-run event cursor, visual notices and immediate
+tone. With local English speech enabled, each message names the level,
+zone and session-local feed number shown beside the recording name. The number
+stays with an active analysis when the monitor reorders its cards. Critical takes
+priority over High and High over Caution.
+A higher tier can interrupt, then the interrupted announcement restarts.
+Equal or lower priority waits. Mute and unmount clear queued speech.
+Priority does not bound time to speak a burst. Always use the visual record.
 
 ## [Current] Automated review of changes in zone counts
 

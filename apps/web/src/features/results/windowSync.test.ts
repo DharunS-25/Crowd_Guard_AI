@@ -14,11 +14,42 @@ it("compares the final observed count only against a configured limit", () => {
 });
 import type { ZoneWindowResult } from "../../api";
 import { capacityReview, outlookText } from "./capacity";
+import { recordingTimeline } from "./timeline";
+
+describe("recording timeline", () => {
+  it("orders simultaneous zone escalations, skips repeats and includes a renewed rise", () => {
+    const rows = ["HIGH", "HIGH", "MEDIUM", "HIGH"].map((level, index) => {
+      const row = windowRow("B", index, index, index + 1);
+      row.assessment.level = level as "HIGH" | "MEDIUM";
+      return row;
+    });
+    const simultaneous = { ...rows[0], zone_id: "A" };
+    const events = recordingTimeline([...rows, simultaneous].reverse(), []);
+    expect(events.map(e => [e.row.zone_id, e.time, e.kind])).toEqual([
+      ["A", 1, "risk"], ["B", 1, "risk"], ["B", 4, "risk"],
+    ]);
+    expect(new Set(events.map(e => e.id)).size).toBe(3);
+    expect(recordingTimeline([{ ...rows[0], camera_id: "other" }, rows[0]], [])).toHaveLength(2);
+  });
+
+  it("keeps an unconfirmed projection out of the incident list", () => {
+    const row = windowRow("Exit", 0, 0, 1);
+    row.assessment.level = "LOW";
+    row.features.values = { configured_capacity: 10, people_count_end: 8 };
+    row.data_quality = { state: "OK", frames_expected: 10, frames_decoded: 10 };
+    row.capacity_outlook = { state: "approaching", eta_s: 1, horizon_s: 3 };
+    const events = recordingTimeline([row], capacityReview([row]));
+    expect(events.map(e => [e.kind, e.outcome])).toEqual([["warning", "Incomplete"]]);
+    expect(row.assessment.level).toBe("LOW");
+    expect(recordingTimeline([windowRow("Exit", 0, 0, .8)], [])).toEqual([]);
+  });
+});
 
 it("checks projections only against later usable counts in the same zone and run", () => {
   const rows = [0, 1, 2, 3].map(index => {
     const row = windowRow("East", index, index, index + 1);
     row.features.values = { configured_capacity: 8, people_count_end: 6 };
+    row.data_quality = { state: "OK", frames_expected: 10, frames_decoded: 10 };
     row.capacity_outlook = { state: "no_projection" };
     return row;
   });
@@ -41,6 +72,77 @@ it("checks projections only against later usable counts in the same zone and run
   expect(capacityReview(rows.slice(1))[0].outcome).toBe("No advance warning");
   expect(capacityReview(rows.slice(2))).toEqual([]);
   expect(capacityReview([windowRow("Old", 0, 0, 1)])).toEqual([]);
+});
+
+function capacityRows(counts: number[], zone = "Gate"): ZoneWindowResult[] {
+  return counts.map((count, index) => ({
+    ...windowRow(zone, index, index, index + 1),
+    data_quality: { state: "OK", frames_expected: 10, frames_decoded: 10 },
+    features: { schema_id: "test", schema_version: "1", values: { people_count_end: count, configured_capacity: 10 } },
+    capacity_outlook: { state: count >= 10 ? "at_limit" : index < 3 ? "warming_up" : "no_projection" },
+  }));
+}
+
+describe("capacity.v1 crossing explanations", () => {
+  it("uses only the pre-crossing evidence from that zone, even at equal times", () => {
+    const flat = capacityRows([9, 9, 9, 9, 10], "Flat");
+    const down = capacityRows([11, 10, 9, 7, 10], "Down");
+    const rising = capacityRows([8, 6, 7, 9, 10], "Mixed");
+    rising[3].capacity_outlook = { state: "no_projection", rising_pairs: 4 };
+    const rows = [...flat, ...down, ...rising].reverse();
+    const before = JSON.stringify(rows);
+    const events = capacityReview(rows);
+    const explanation = (zone: string) => events.find(e => e.row.zone_id === zone)!.explanation;
+    expect(events).toHaveLength(3);
+    expect(explanation("Flat")).toContain("stayed at 9");
+    expect(explanation("Down")).toContain("fell from 9 to 7");
+    expect(explanation("Mixed")).toContain("4 of 6");
+    expect(JSON.stringify(rows)).toBe(before);
+  });
+
+  it("distinguishes warm-up, incomplete history and unknown causes", () => {
+    const rows = capacityRows([6, 7, 10]);
+    expect(capacityReview(rows)[0].reason).toBe("warm_up");
+    rows[1].capacity_outlook = { state: "no_projection" };
+    expect(capacityReview(rows.slice(1))[0].reason).toBe("incomplete");
+    expect(capacityReview(capacityRows([5, 6, 7, 9, 10]))[0].reason).toBe("unknown");
+    expect(capacityReview(rows.map(row => ({ ...row, capacity_outlook: undefined })))).toEqual([]);
+  });
+
+  it("keeps an expired warning separate from the next crossing and clears it after that", () => {
+    const rows = capacityRows([6, 7, 8, 9, 10, 8, 10]);
+    rows[0].capacity_outlook = { state: "approaching", eta_s: 1, horizon_s: 2 };
+    const events = capacityReview(rows);
+    expect(events.map(e => e.outcome)).toEqual(["Not reached", "No advance warning", "No advance warning"]);
+    expect(events[1].reason).toBe("expired");
+    expect(events[1].explanation).toContain("3.0 s");
+    expect(events[2].reason).toBe("not_rising");
+  });
+
+  it("credits only the earliest eligible warning and measures the timing difference", () => {
+    const rows = capacityRows([5, 7, 9, 10, 8, 12]);
+    for (const row of rows.slice(0, 3)) row.capacity_outlook = { state: "approaching", eta_s: 4, horizon_s: 5 };
+    const events = capacityReview(rows);
+    expect(events.map(e => e.outcome)).toEqual(["Reached", "Duplicate", "Duplicate", "No advance warning"]);
+    expect(events[0].explanation).toContain("1.0 s earlier than estimated");
+    expect(events[0].leadSeconds).toBe(3);
+  });
+
+  it("does not invent a crossing across a changed limit, missing evidence or time gap", () => {
+    for (const issue of ["quality", "gap", "limit", "frame", "count", "missing"]) {
+      const rows = capacityRows([6, 7, 10]);
+      rows[0].capacity_outlook = { state: "approaching", horizon_s: 2, eta_s: 1 };
+      if (issue === "quality") rows[1].data_quality.warnings = ["NO_DETECTIONS"];
+      if (issue === "gap") rows[2].window.start_s += 0.1;
+      if (issue === "limit") rows[2].features.values.configured_capacity = 9;
+      if (issue === "frame") rows[1].data_quality.frames_decoded = 9;
+      if (issue === "count") rows[1].features.values.people_count_end = null;
+      if (issue === "missing") rows[1].capacity_outlook = undefined;
+      const events = capacityReview(rows);
+      expect(events.map(e => e.outcome)).toEqual(["Incomplete"]);
+      expect(events[0].reason).toBe("incomplete");
+    }
+  });
 });
 
 function windowRow(zoneId: string, index: number, start: number, end: number): ZoneWindowResult {

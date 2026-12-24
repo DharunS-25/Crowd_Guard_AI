@@ -158,6 +158,13 @@ class UltralyticsDetector:
         self._conf = conf
         self._imgsz = imgsz
 
+    def detect(self, frame: np.ndarray) -> np.ndarray:
+        """Independent person boxes for widely spaced scene samples."""
+        result = self._model.predict(
+            frame, classes=[0], conf=self._conf, imgsz=self._imgsz, verbose=False,
+        )[0]
+        return result.boxes.data.cpu().numpy()
+
     def track(self, frame: np.ndarray) -> List[TrackedBox]:
         result = self._model.track(
             frame,

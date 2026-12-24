@@ -246,6 +246,8 @@ class AnalysisService:
             "analysis_id": analysis_id,
             "url": str(presigned["url"]),
             "expires_at": datetime.now(timezone.utc) + timedelta(seconds=300),
+            "zone_suggestions": (record.get("source") or {}).get("zone_suggestions"),
+            "camera_quality": (record.get("source") or {}).get("camera_quality"),
         }
 
     def delete(self, *, owner_id: str, analysis_id: str) -> None:

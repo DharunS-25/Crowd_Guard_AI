@@ -47,12 +47,17 @@ class WorkerRunner:
         self.job_types = job_types
         self.is_published = is_published
 
-    def run_once(self, *, owner_id: str, worker_id: str) -> bool:
+    def run_once(self, *, owner_id: str, worker_id: str, allow_analysis: bool = True) -> bool:
+        kinds = self.job_types
+        if not allow_analysis:
+            kinds = ("validate_upload",) if kinds is None else tuple(k for k in kinds if k != "analyze")
+        if kinds == ():
+            return False
         job = self.jobs.claim_next(
             owner_id=owner_id,
             worker_id=worker_id,
             lease_seconds=self.lease_seconds,
-            **({'job_types': self.job_types} if self.job_types is not None else {}),
+            **({'job_types': kinds} if kinds is not None else {}),
         )
         if job is None:
             return False
@@ -240,6 +245,7 @@ def build_worker_runner(
             analyses=analyses,
             object_store=object_store,
             temp_root=work_dir,
+            scene_detector_factory=detector_factory or _configured_detector_factory,
         )
         if not result.accepted:
             raise TerminalWorkerError(result.error_code or ErrorCode.UPLOAD_REJECTED_CORRUPT.value)
@@ -335,11 +341,15 @@ def _configured_detector_factory():
         if threads < 1 or not 0 < confidence < 1:
             raise ValueError("Invalid indoor detector threads or confidence")
         cv2.setNumThreads(threads)
-        return IndoorDetector(
+        detector = IndoorDetector(
             os.environ["CROWDGUARD_INDOOR_WEIGHTS"], confidence,
             backend=os.getenv("CROWDGUARD_INDOOR_BACKEND", "opencv"),
             device=int(os.getenv("CROWDGUARD_DIRECTML_DEVICE", "0")),
         )
+        if _paired_slots():
+            detector.enable_batching(os.environ["CROWDGUARD_INDOOR_WEIGHTS"],
+                                     int(os.getenv("CROWDGUARD_DIRECTML_DEVICE", "0")))
+        return detector
 
     model_path = os.getenv("CROWDGUARD_YOLO_WEIGHTS")
     if not model_path or not Path(model_path).is_file():
@@ -365,6 +375,13 @@ def _configured_detector_factory():
     if mode != 'standard':
         raise ValueError('CROWDGUARD_DETECTOR_MODE must be standard, tiled or indoor')
     return UltralyticsDetector(model_path=model_path, imgsz=size, conf=confidence)
+
+
+def _paired_slots():
+    return (os.getenv("CROWDGUARD_WORKER_SLOTS") == "2"
+            and os.getenv("CROWDGUARD_GPU_BATCH_SIZE") == "2"
+            and os.getenv("CROWDGUARD_DETECTOR_MODE") == "indoor"
+            and os.getenv("CROWDGUARD_INDOOR_BACKEND") == "directml")
 
 
 def main() -> None:
@@ -410,6 +427,26 @@ def main() -> None:
             status_stop.wait(5)
 
     threading.Thread(target=report_status, daemon=True).start()
+    from .resources import Admission
+    slot = int(os.getenv("CROWDGUARD_WORKER_SLOT", "0"))
+    admission = Admission(slot)
+
+    def poll(identity, gate):
+        try:
+            processed = runner.run_once(owner_id=owner_id, worker_id=identity,
+                                        allow_analysis=gate.allow_analysis())
+        except Exception:
+            logger.exception("Worker queue iteration failed")
+            processed = False
+        if not processed:
+            status_stop.wait(poll_interval)
+
+    def companion():
+        gate = Admission(slot + 1)
+        while not status_stop.is_set():
+            poll(worker_id + "-peer", gate)
+
+    peer = None
     next_check = 0.0
     try:
         while True:
@@ -419,13 +456,17 @@ def main() -> None:
                     ('validate_upload', ready['validation_ready']), ('analyze', ready['analysis_ready'])) if enabled)
                 logger.info('Worker capabilities validation=%s analysis=%s', ready['validation_ready'], ready['analysis_ready'])
                 next_check = time.monotonic() + 30
-            try:
-                processed = runner.run_once(owner_id=owner_id, worker_id=worker_id)
-            except Exception:
-                logger.exception("Worker queue iteration failed")
-                processed = False
-            if not processed:
-                time.sleep(poll_interval)
+                if peer is None and _paired_slots() and ready["analysis_ready"]:
+                    # Older Ultralytics releases share a global track counter.
+                    # Only run concurrent trackers with private ID allocators.
+                    detector = _configured_detector_factory()
+                    if hasattr(detector.tracker, "_ids"):
+                        peer = threading.Thread(target=companion, name="analysis-peer", daemon=True)
+                        peer.start()
+                    else:
+                        logger.warning("Per-tracker IDs unavailable, using one slot")
+                    del detector
+            poll(worker_id, admission)
     except KeyboardInterrupt:
         logger.info("Worker stopped")
     finally:

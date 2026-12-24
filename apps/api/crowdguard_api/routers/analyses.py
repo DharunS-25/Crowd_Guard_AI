@@ -1,24 +1,14 @@
 """Analysis lifecycle, preview, result pagination, artifacts, and deletion."""
 
-from datetime import datetime
-
 from fastapi import APIRouter, Depends, Query, Request, Response
-from pydantic import BaseModel, ConfigDict
 
-from crowdguard_contracts.analysis import AnalysisStatus, AnalysisStatusResponse, StartAnalysisRequest
+from crowdguard_contracts.analysis import AnalysisStatus, AnalysisStatusResponse, PreviewFrameLink, StartAnalysisRequest
 from crowdguard_contracts.results import ArtifactLink, IncidentReview, IncidentReviewUpdate, ResultsResponse
 
 from ..auth import get_owner_id
 from ..services.analyses import AnalysisService
 
 router = APIRouter(prefix="/api/v1/analyses", tags=["analyses"])
-
-
-class PreviewFrameLink(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    analysis_id: str
-    url: str
-    expires_at: datetime
 
 
 def _service(request: Request) -> AnalysisService:

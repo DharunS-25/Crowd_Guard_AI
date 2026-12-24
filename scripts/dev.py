@@ -13,16 +13,23 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def worker_environments(environment, cores):
-    """One tracker per process. Leave CPU time for decoding, API and browser."""
+    """One tracker per job. Pair DirectML slots only with explicit opt-in."""
     count = int(environment.get('CROWDGUARD_WORKER_COUNT', '2' if cores >= 8 else '1'))
     if not 1 <= count <= 4:
         raise ValueError('CROWDGUARD_WORKER_COUNT must be 1–4')
     threads = int(environment.get('CROWDGUARD_TORCH_THREADS', '2'))
     if threads < 1:
         raise ValueError('CROWDGUARD_TORCH_THREADS must be positive')
-    for index in range(count):
+    batch = environment.get("CROWDGUARD_GPU_BATCH_SIZE", "1")
+    if batch not in ("1", "2"):
+        raise ValueError("CROWDGUARD_GPU_BATCH_SIZE must be 1 or 2")
+    paired = (batch == "2" and count >= 2 and environment.get("CROWDGUARD_DETECTOR_MODE") == "indoor"
+              and environment.get("CROWDGUARD_INDOOR_BACKEND") == "directml")
+    for index in range(0, count, 2 if paired else 1):
         env = environment.copy()
         if count > 1:
+            env["CROWDGUARD_WORKER_SLOT"] = str(index)
+            env["CROWDGUARD_WORKER_SLOTS"] = "2" if paired and index + 1 < count else "1"
             budget = str(min(threads, max(1, (cores - 2) // count)))
             env.update(CROWDGUARD_TORCH_THREADS=budget, OMP_NUM_THREADS=budget,
                        MKL_NUM_THREADS=budget, OPENBLAS_NUM_THREADS='1',

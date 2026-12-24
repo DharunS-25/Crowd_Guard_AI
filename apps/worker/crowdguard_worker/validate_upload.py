@@ -10,7 +10,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Callable
 
 import cv2
 
@@ -41,6 +41,7 @@ def run_validate_upload(
     object_store: ObjectStore,
     temp_root: str | Path,
     probe_settings: ProbeSettings | None = None,
+    scene_detector_factory: Callable[[], object] | None = None,
 ) -> ValidationResult:
     """Download, checksum, decode and probe the source; reject and delete on failure."""
 
@@ -100,11 +101,13 @@ def run_validate_upload(
                 )
 
         checksummed = time.monotonic()
+        samples = []
         try:
             # Refresh updated_at during long scans. The duration cap is not a
             # reliable total, so do not present it as percent completion.
             probe = probe_video(
                 local_source, probe_settings,
+                scene_samples=samples,
                 progress=lambda done, limit: set_stage("probe", 0.5),
             )
         except MediaProbeError as exc:
@@ -144,6 +147,30 @@ def run_validate_upload(
             "frame_count": probe.frame_count,
             "fps_fallback_used": probe.fps_fallback_used,
         }
+        try:
+            from crowdguard.camera_quality import assess_camera
+
+            quality = assess_camera(samples, width=probe.width, height=probe.height)
+            updated_source["camera_quality"] = quality.model_dump(mode="json")
+        except Exception as exc:
+            # Diagnostics are advisory. Do not reject decodable media or silently
+            # claim a usable view when the optional check itself failed.
+            logger.warning("Camera check unavailable (analysis_id=%s, reason=%s)",
+                           session["analysis_id"], type(exc).__name__)
+            updated_source["camera_quality"] = {
+                "sampled_frames": 0, "width": probe.width, "height": probe.height,
+                "flags": ["unavailable"], "fingerprint": None,
+            }
+        if scene_detector_factory and samples:
+            # Optional setup help must not reject a valid upload or reuse tracking state.
+            try:
+                from crowdguard.zone_agent import propose_zones
+
+                proposals = propose_zones(samples, scene_detector_factory)
+                updated_source["zone_suggestions"] = proposals.model_dump(mode="json", exclude_none=True)
+            except Exception as exc:
+                logger.warning("Zone suggestions unavailable (analysis_id=%s, reason=%s)",
+                               session["analysis_id"], type(exc).__name__)
         if not analyses.transition(
             owner_id=owner_id,
             analysis_id=session["analysis_id"],

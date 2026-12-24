@@ -2,7 +2,319 @@ import type { Page } from "@playwright/test";
 
 import { test, expect, upload, uploadAndReady, startAnalysis, queueAnalysis, setVideo } from "../support/fixtures";
 
-test("measured zones from an automatic layout reach the analysis request", async ({ page, crowdguard }) => {
+async function blockAudio(page: Page) {
+  await page.evaluate(() => {
+    AudioContext.prototype.resume = async () => { throw new DOMException("Audio blocked", "NotAllowedError"); };
+  });
+}
+
+test("[AX-01] silent live alerts are readable and announced once across repeated polls", async ({ page, crowdguard }) => {
+  await crowdguard();
+  await blockAudio(page);
+  await page.setViewportSize({ width: 320, height: 720 });
+  let polls = 0;
+  let raised = false;
+  await page.route("**/api/v1/monitor", route => {
+    polls++;
+    const zone = { zone_id: "Balcony", people: 18, density: 2.4, level: raised ? "MEDIUM" : "LOW" };
+    return route.fulfill({ headers: { "Access-Control-Allow-Origin": "http://127.0.0.1:4183",
+      "Access-Control-Allow-Headers": "X-Owner-ID" }, json: { queued: 0, jobs: [{
+      analysis_id: "hall", display_name: "Hall.mp4", stage: "decode_detect_track", lease_active: true,
+      progress: 0.4, snapshot: { run_id: "hall-run", frame_s: polls, window_end_s: polls, policy: "fixture",
+        jpeg: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        zones: [{ ...zone, reasons: [], capacity: 20, capacity_outlook: { state: "approaching", eta_s: polls } }],
+        events: raised ? [{ ...zone, sequence: 1, end_s: 2, previous_level: "LOW" }] : [] },
+    }] } });
+  });
+  await page.getByRole("link", { name: "Live", exact: true }).press("Enter");
+  const feed = page.getByRole("article", { name: "Hall.mp4" });
+  await expect(feed).toBeVisible();
+  const sound = page.getByRole("button", { name: "Enable alert sound" });
+  await sound.press("Space");
+  await expect(sound).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("alert")).toContainText("Audio unavailable");
+  const log = page.getByRole("log", { name: "New zone alerts" });
+  await log.evaluate(el => {
+    document.body.dataset.announcements = "0";
+    new MutationObserver(records => {
+      for (const record of records) document.body.dataset.announcements =
+        String(Number(document.body.dataset.announcements) + record.addedNodes.length);
+    }).observe(el, { childList: true, subtree: true });
+  });
+  raised = true;
+  await expect(log).toContainText("Hall.mp4 · Caution · Balcony · video 2.0 s");
+  await expect(feed.locator(".live-events")).toContainText("Caution Balcony");
+  const first = polls;
+  await expect.poll(() => polls).toBeGreaterThan(first + 1);
+  await expect(page.locator("body")).toHaveAttribute("data-announcements", "1");
+  const readings = feed.getByRole("region", { name: "Zone readings for Hall.mp4" });
+  await readings.press("ArrowRight");
+  await expect(readings).toBeFocused();
+  expect(await readings.evaluate(el => getComputedStyle(el).outlineStyle)).toBe("solid");
+  expect(await page.locator(".live-page").evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("[AX-02] keyboard replay keeps text alerts and visible focus at 200% CSS zoom", async ({ page, crowdguard }) => {
+  await crowdguard();
+  await uploadAndReady(page);
+  await startAnalysis(page, ["ZoneC"]);
+  await blockAudio(page);
+  await page.setViewportSize({ width: 800, height: 900 });
+  await page.evaluate(() => { document.documentElement.style.zoom = "2"; });
+  const timeline = page.getByRole("region", { name: "Recording timeline" });
+  await timeline.getByLabel("Timeline zone").press("Tab");
+  await expect(timeline.getByLabel("Event type")).toBeFocused();
+  await page.keyboard.press("Tab");
+  const event = timeline.getByRole("button", { name: /ZoneC/ });
+  await expect(event).toBeFocused();
+  expect(await event.evaluate(el => getComputedStyle(el).outlineStyle)).toBe("solid");
+  await event.press("Enter");
+  await expect(event).toHaveAttribute("aria-current", "true");
+  const alerts = page.getByRole("region", { name: "Caution alerts" });
+  await alerts.getByRole("button", { name: "Enable alert sound" }).press("Enter");
+  await expect(alerts).toContainText("Sound couldn’t start");
+  await expect(alerts.locator(".playback-alert-state")).toContainText("Caution now ZoneC");
+  const video = page.getByLabel("Annotated crowd analysis video");
+  await video.press("Space");
+  await expect(page.getByRole("status", { name: "New replay alerts" })).toContainText("Caution in ZoneC");
+  for (const section of [timeline, alerts, page.locator(".video-shell")]) {
+    expect(await section.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
+});
+
+test("[TL-01] filter simultaneous incidents and capacity events without losing a review draft", async ({ page, crowdguard }) => {
+  await crowdguard({ capacityExample: true });
+  await uploadAndReady(page);
+  await startAnalysis(page, ["ZoneA", "ZoneB", "ZoneC"]);
+  const timeline = page.getByRole("region", { name: "Recording timeline" });
+  const time = () => page.locator("#annotated-video").evaluate((video: HTMLVideoElement) => video.currentTime);
+  await expect(timeline.getByRole("button")).toHaveCount(5);
+  await expect(timeline.getByRole("button", { name: /0:01.0.*Risk escalation/ })).toHaveCount(2);
+  const queue = page.locator(".incident-queue");
+  await queue.locator("summary").click();
+  const note = queue.getByLabel("Operator note");
+  await note.fill("Check the entrance");
+  const zone = timeline.getByLabel("Timeline zone");
+  const type = timeline.getByLabel("Event type");
+  await zone.selectOption("ZoneA");
+  await expect.poll(time).toBeCloseTo(0.9, 1);
+  await type.selectOption("warning");
+  await expect.poll(time).toBeCloseTo(1.9, 1);
+  await expect(timeline.getByRole("button")).toContainText("Experimental forecast · Reached");
+  await zone.selectOption("ZoneB");
+  await expect(timeline).toContainText("No events match");
+  await type.selectOption("missed");
+  await expect.poll(time).toBeCloseTo(2.9, 1);
+  await expect(page.locator(".select-label select")).toHaveValue("ZoneB");
+  await expect(note).toHaveValue("Check the entrance");
+  await expect(queue).toContainText("2 pending");
+});
+
+test("[TL-04] a link renewal preserves the selected forecast and creates no risk incident", async ({ page, crowdguard }) => {
+  const harness = await crowdguard({ capacityExample: true, unknownRisk: true });
+  await uploadAndReady(page);
+  await startAnalysis(page, ["ZoneA"]);
+  const timeline = page.getByRole("region", { name: "Recording timeline" });
+  const video = page.locator("#annotated-video");
+  await timeline.getByRole("button", { name: /Capacity warning/ }).click();
+  const time = () => video.evaluate((el: HTMLVideoElement) => el.currentTime);
+  await expect.poll(time).toBeCloseTo(1.9, 1);
+  await video.dispatchEvent("error");
+  await expect.poll(() => harness.artifactRequestCount(harness.latestAnalysisId!, "annotated.mp4")).toBe(2);
+  await expect(video).toHaveAttribute("src", /lease=2/);
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThan(0);
+  await expect.poll(time).toBeCloseTo(1.9, 1);
+  await expect(page.locator(".incident-queue")).toHaveCount(0);
+  await expect(timeline.getByRole("button")).toHaveCount(1);
+});
+
+test("[TL-02] a short warm-up clip has no fabricated events", async ({ page, crowdguard }) => {
+  await crowdguard();
+  await uploadAndReady(page, "short.mp4");
+  await startAnalysis(page, ["ZoneA"]);
+  const timeline = page.getByRole("region", { name: "Recording timeline" });
+  await expect(timeline).toContainText("No recorded risk escalations");
+  await expect(timeline.getByRole("button")).toHaveCount(0);
+});
+
+test("[TL-03] older results support keyboard replay after the first video link expires", async ({ page, crowdguard }) => {
+  const harness = await crowdguard({ firstArtifactExpires: "annotated.mp4" });
+  await uploadAndReady(page);
+  await startAnalysis(page, ["ZoneA", "ZoneC"]);
+  const timeline = page.getByRole("region", { name: "Recording timeline" });
+  await expect.poll(() => harness.artifactRequestCount(harness.latestAnalysisId!, "annotated.mp4")).toBe(2);
+  await expect(timeline.getByRole("button")).toHaveCount(2);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await timeline.getByRole("button", { name: /ZoneC/ }).press("Enter");
+  await expect(page.locator(".select-label select")).toHaveValue("ZoneC");
+  await expect.poll(() => page.locator("#annotated-video").evaluate((video: HTMLVideoElement) => video.currentTime)).toBeCloseTo(0.9, 1);
+  expect(await timeline.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("[WH-01] queue, missing capability and offline recovery never submit more work", async ({ page, crowdguard }) => {
+  const harness = await crowdguard({ holdAt: "queued" });
+  await uploadAndReady(page);
+  await queueAnalysis(page);
+  await expect.poll(() => harness.auditRows.filter(row => row.event === "analysis.started").length).toBe(1);
+  harness.options.updateAgeMs = 7 * 60_000;
+  await page.getByRole("link", { name: "View processing details" }).click();
+  const health = page.locator("#monitor .workflow-health");
+  await expect(health).toContainText("Waiting in queue");
+  await expect(health).toContainText("7 minutes");
+  await expect(page.locator("#monitor")).not.toContainText("No recent progress");
+  harness.options.worker = "validation-only";
+  await expect(health).toContainText("Waiting for an analysis worker");
+  harness.options.worker = "offline";
+  await expect(health).toContainText("Worker offline");
+  const writes: string[] = [];
+  page.on("request", request => {
+    if (request.url().includes("/api/v1/") && !["GET", "OPTIONS"].includes(request.method())) writes.push(request.method());
+  });
+  for (let i = 0; i < 3; i++) await health.getByRole("button", { name: "Refresh status" }).click();
+  harness.options.worker = undefined;
+  harness.options.updateAgeMs = 0;
+  await expect(health).toContainText("Waiting in queue");
+  harness.options.holdAt = undefined;
+  await expect(page.locator("#monitor").getByRole("link", { name: "View results" })).toBeVisible();
+  await expect(health).toHaveCount(0);
+  expect(writes).toEqual([]);
+  expect(harness.auditRows.filter(row => row.event === "analysis.started")).toHaveLength(1);
+});
+
+test("[WH-02] validation readiness and fresh progress clear the stale warning", async ({ page, crowdguard }) => {
+  const harness = await crowdguard({ holdAt: "validating", worker: "analysis-only", updateAgeMs: 360_000 });
+  await upload(page, "tiny.mp4");
+  await page.getByRole("link", { name: "View processing details" }).click();
+  const health = page.locator("#monitor .workflow-health");
+  await expect(health).toContainText("Waiting for a validation worker");
+  harness.options.worker = "validation-only";
+  await expect(health).toContainText("no validation progress for 6 minutes");
+  await expect(health).not.toContainText(/S3|storage|offline/);
+  harness.options.updateAgeMs = 0;
+  await expect(health).toContainText("Preparing video");
+  await expect(page.locator("#monitor")).not.toContainText("No recent progress");
+  harness.options.holdAt = undefined;
+  await expect(health).toHaveCount(0);
+  await expect(page.locator("#monitor .status-pill")).toHaveText("ready");
+});
+
+test("[WH-03] processing reconnect distinguishes both API failures from offline", async ({ page, crowdguard }) => {
+  const harness = await crowdguard({ holdAt: "processing" });
+  await uploadAndReady(page);
+  await queueAnalysis(page);
+  await expect.poll(() => harness.statusObservations.some(row => row.status === "processing")).toBe(true);
+  await page.evaluate(() => { location.hash = "monitor"; });
+  const health = page.locator("#monitor .workflow-health");
+  await expect(health).toContainText("Analysis running");
+  await expect(page.locator("#monitor .workflow-progress-value")).toHaveText("64%");
+  harness.options.updateAgeMs = 300_000;
+  await expect(health).toContainText("No recent progress");
+  harness.options.worker = "offline";
+  await expect(health).toContainText("Worker offline");
+  harness.options.analysisUnavailable = true;
+  await expect(health).toContainText("Status connection interrupted");
+  await expect(page.locator("#monitor")).not.toContainText(/Worker offline|No recent progress/);
+  harness.options.worker = "unavailable";
+  harness.options.analysisUnavailable = false;
+  await expect(health).toContainText("Worker status unavailable");
+  await expect(health).not.toContainText("Worker offline");
+  harness.options.worker = undefined;
+  harness.options.updateAgeMs = 0;
+  await expect(health).toContainText("Analysis running");
+  await expect(page.locator("#monitor")).not.toContainText(/interrupted|No recent progress/);
+});
+
+test("[WH-04] first status request fails, then reconnects on a narrow screen", async ({ page, crowdguard }) => {
+  const harness = await crowdguard({ holdAt: "validating" });
+  await upload(page, "tiny.mp4");
+  await expect.poll(() => harness.latestAnalysisId).toBeTruthy();
+  await expect.poll(() => harness.statusObservations.some(row => row.status === "validating")).toBe(true);
+  harness.options.analysisUnavailable = true;
+  harness.options.worker = "offline";
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto("/?analysis=" + harness.latestAnalysisId + "#monitor");
+  const monitor = page.locator("#monitor");
+  await expect(monitor).toContainText("Status connection interrupted");
+  await expect(monitor).not.toContainText(/No active video analysis|Worker offline/);
+  harness.options.worker = undefined;
+  harness.options.analysisUnavailable = false;
+  await monitor.getByRole("button", { name: "Refresh status" }).click();
+  await expect(monitor).toContainText("Preparing video");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test("[ZQ-01] manual keyboard zone supports counts without measurements", async ({ page, crowdguard }) => {
+  const harness = await crowdguard({ holdAt: "queued" });
+  await uploadAndReady(page);
+  const canvas = page.getByRole("application", { name: "Zone drawing canvas" });
+  await canvas.focus();
+  for (const key of ["Enter", "ArrowRight", "Enter", "ArrowDown", "Space"]) await page.keyboard.press(key);
+  await page.getByRole("button", { name: "Save zone" }).press("Enter");
+  const summary = page.getByRole("region", { name: "Zone setup" });
+  await expect(summary).toContainText("Counts available");
+  for (const input of ["Area", "Limit", "Direction"]) await expect(summary).toContainText(input + " missing");
+  await page.getByRole("button", { name: "Edit zone-1" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Remove zone-1" })).toBeFocused();
+  await page.getByRole("button", { name: /Start analysis/ }).press("Enter");
+  await expect.poll(() => harness.auditRows.filter(row => row.event === "analysis.started").length).toBe(1);
+});
+
+test("[ZA-01] scene drafts are selective, editable and submitted as polygons", async ({ page, crowdguard }) => {
+  const harness = await crowdguard();
+  await uploadAndReady(page);
+  await page.getByRole("button", { name: "Automatic layout" }).click();
+  await page.getByRole("button", { name: "Preview suggestions" }).click();
+  await expect(page.locator(".zone-suggestion")).toHaveCount(3);
+  await page.getByRole("checkbox", {name: "auto-2"}).uncheck();
+  await expect(page.locator(".zone-suggestion")).toHaveCount(2);
+  await page.getByRole("button", {name: "Accept suggested zones"}).click();
+  await page.getByRole("button", {name: "Edit auto-1"}).click();
+  await page.getByLabel("Move corner").selectOption("0");
+  const canvas = page.getByRole("application", {name: "Zone drawing canvas"});
+  await canvas.press("ArrowRight");
+  await canvas.press("Enter");
+  await page.getByRole("button", {name: "Save zone"}).click();
+  await page.getByRole("button", {name: "Start analysis"}).click();
+  await expect.poll(() => [...harness.zoneConfigs.values()].flat().map(z => z.zone_id)).toEqual(["auto-1", "auto-3"]);
+  expect([...harness.zoneConfigs.values()].flat()[0]).toMatchObject({
+    points: [[expect.closeTo(.12),.2],[.36,.15],[.44,.4],[.28,.44],[.08,.36]],
+  });
+});
+
+test("[ZA-02] no repeated detections offers manual drawing without an invented grid", async ({ page, crowdguard }) => {
+  await crowdguard({ noCrowd:true });
+  await uploadAndReady(page);
+  await page.getByRole("button", {name:"Automatic layout"}).click();
+  await expect(page.getByText(/Too few repeated person detections/)).toBeVisible();
+  await expect(page.locator(".zone-suggestion")).toHaveCount(0);
+  await page.getByRole("button", {name:"Draw manually"}).click();
+  await expect(page.getByRole("button", {name:"Save zone"})).toBeVisible();
+});
+
+test("[ZQ-02] invalid sources cannot replace a saved zone or unlock outputs", async ({ page, crowdguard }) => {
+  await crowdguard();
+  await uploadAndReady(page);
+  await page.getByRole("button", { name: "Automatic layout" }).click();
+  await page.getByRole("button", { name: "Preview suggestions" }).click();
+  await page.getByRole("button", { name: "Accept suggested zones" }).click();
+  await page.getByRole("button", { name: "Edit auto-1" }).click();
+  await page.getByLabel("Floor area (m²)").fill("18");
+  const save = page.getByRole("button", { name: "Save zone" });
+  await save.click();
+  await expect(page.getByRole("alert")).toContainText("floor area source");
+  await page.getByLabel("Area source").fill("Plan B revised");
+  await page.getByText("Direction and occupancy planning", { exact: true }).click();
+  await page.getByLabel("Venue limit (people)").fill("36");
+  await save.click();
+  await expect(page.getByRole("alert")).toContainText("venue limit source");
+  await expect(page.getByRole("button", { name: /Start analysis/ })).toBeDisabled();
+  await expect(page.getByRole("region", { name: "Zone setup" })).toContainText("0 of 3");
+  await page.getByRole("button", { name: "Cancel edit" }).click();
+  await expect(page.getByRole("button", { name: /Start analysis/ })).toBeEnabled();
+});
+
+test("[ZQ-03] measured zones from an automatic layout reach the analysis request", async ({ page, crowdguard }) => {
   const harness = await crowdguard();
   await uploadAndReady(page);
   await page.getByRole("button", { name: "Automatic layout" }).click();
@@ -19,6 +331,11 @@ test("measured zones from an automatic layout reach the analysis request", async
   await expect(page.getByText(/Above the entered venue limit/)).toBeVisible();
   await page.getByLabel("Expected direction").selectOption("W");
   await page.getByRole("button", { name: "Save zone" }).click();
+  const summary = page.getByRole("region", { name: "Zone setup" });
+  await expect(summary).toContainText("1 of 3");
+  const first = summary.getByRole("listitem").first();
+  for (const value of ["Area 24 m²", "Limit 30", "Direction Left"]) await expect(first).toContainText(value);
+  await expect(summary.getByRole("listitem").last()).toContainText("Area missing");
   await page.getByRole("button", { name: /Start analysis/ }).click();
   await expect.poll(() => [...harness.zoneConfigs.values()].flat().find(z => z.zone_id === "auto-1"))
     .toMatchObject({ zone_id: "auto-1", floor_area_m2: 24, area_source: "Fixture plan A3", expected_direction: "W",
@@ -178,7 +495,11 @@ test("[PR-07] queued processing can be cancelled without showing partial results
 
 test("[UP-10] a checksum rejection re-hashes and retries only the rejected part", async ({ page, crowdguard }) => {
   const harness = await crowdguard({ checksumMismatchFirstPutPart: 2 });
-  await uploadAndReady(page, "multi.mp4");
+  await upload(page, "multi.mp4");
+  // The rejected 5 MiB slice must be hashed and sent twice before validation starts.
+  await expect.poll(() => harness.successfulPartPuts.get(2), { timeout: 30_000 }).toBe(1);
+  await expect(page.getByRole("heading", { name: "Draw analysis zones" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Extracted video frame for zone mapping" })).toBeVisible();
   expect(harness.putAttempts.get(1)).toBe(1);
   expect(harness.putAttempts.get(2)).toBe(2);
   expect(harness.putAttempts.get(3)).toBe(1);
@@ -764,12 +1085,37 @@ test("[CP-02] capacity warning links to its recorded zone and compares subsequen
   const warnings = page.locator(".capacity-history");
   await warnings.locator("summary").click();
   await expect(warnings).toContainText("Reached · 3.0 s horizon");
-  await expect(warnings.getByRole("button", { name: /ZoneB/ })).toContainText("No advance warning");
+  const missed = warnings.getByRole("button", { name: /ZoneB/ });
+  await expect(missed).toContainText("No advance warning");
+  await expect(missed).toContainText("Warm-up was still in progress");
+  await missed.click();
+  await expect(page.locator(".select-label select")).toHaveValue("ZoneB");
+  await expect.poll(() => page.locator("#annotated-video").evaluate((el: HTMLVideoElement) => el.currentTime)).toBeCloseTo(2.9, 1);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download brief" }).click();
+  const { readFile } = await import("node:fs/promises");
+  const brief = await readFile(await (await download).path(), "utf8");
+  expect(brief).toContain("ZoneB · 0:03.0 · At or above limit · No advance warning · Warm-up was still in progress");
+  expect(brief).toContain("ZoneA · 0:02.0");
+  expect(brief).toContain("The warning came 1.0 s before the crossing.");
+  expect(brief).not.toContain("https://");
   await warnings.getByRole("button", { name: /ZoneA/ }).click();
   await expect(page.locator(".current-zones")).toContainText("Limit projected in ~1.0 s");
   await expect(page.locator(".current-zones")).toContainText("HIGH");
   await page.setViewportSize({ width: 375, height: 812 });
   expect(await warnings.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("[CP-03] legacy recordings still play without invented explanations", async ({ page, crowdguard }) => {
+  await crowdguard();
+  await uploadAndReady(page);
+  await startAnalysis(page, ["ZoneA"]);
+  await expect(page.getByRole("button", { name: "Download brief" })).toBeVisible();
+  await expect(page.locator(".capacity-history")).toHaveCount(0);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download brief" }).click();
+  const { readFile } = await import("node:fs/promises");
+  expect(await readFile(await (await download).path(), "utf8")).not.toContain("Experimental capacity review");
 });
 
 test("[CP-01] parallel monitor separates runs and sounds once on escalation", async ({ page, crowdguard }) => {

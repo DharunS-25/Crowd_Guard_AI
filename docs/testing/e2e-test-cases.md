@@ -114,7 +114,48 @@
 | CL-04 | Infrastructure template check (static) | The lifecycle template contains `AbortIncompleteMultipartUpload`; Block Public Access is on; the TLS-deny policy is present; CORS origins contain no `*`; `ExposeHeaders` includes `ETag`. | 10 |
 | CL-05 | End of suite | The worker temp root is empty; no orphan multipart uploads in the test bucket (`ListMultipartUploads`). | 9 |
 
-## 9. Future acceptance (not MVP)
+## 9. CG-11 two-recording workflow regression
+
+Run the focused browser cases from the repository root:
+
+```powershell
+npm.cmd --prefix tests/e2e test -- --grep WF-
+```
+
+| ID | Scenario | Expected result |
+|---|---|---|
+| WF-01 | Resume a multipart upload after reload, start a manual-zone analysis, upload a second recording and start automatic-zone analysis while the first is processing | Confirmed parts are sent once. Two distinct analysis and run IDs coexist. The live monitor shows separate named recordings, zone readings and a capacity warning. Text alerts remain present when audio start rejects. Both recordings become available for playback, clip download, incident review and handoff. Notes stay with their runs. Another owner receives 404 for clip and review routes, including attempted review edits. Storage transfer state is clean. |
+| WF-02 | Reject a corrupt upload, recover with a valid recording, cancel processing, then delete the cancelled analysis | Validation failure removes the rejected source. Cancellation exposes no partial results, review or annotated-video link. Deletion removes that recording's fake storage keys. The multipart and worker scratch checks pass. |
+
+These cases use generated `multi.mp4` and `tiny.mp4`, Chrome, and intercepted
+API/storage calls. The monitor fixture derives its entries from the two fake
+processing sessions and advances them to completion explicitly. Its risk and
+capacity values are deterministic fixture measurements. Audio failure is
+injected by rejecting the audio context resume promise. Playback uses a real
+generated H.264 file. The downloaded clip payload is a fixture marker for its
+analysis ID. Real ZIP structure, detector accuracy, storage behavior and worker
+cleanup require the corresponding API, worker and authorized recording checks.
+
+The focused run passed both cases in 45.2 seconds using the local Vite preview
+on port 4184 and a separate Playwright configuration and output directory.
+
+## 10. Recorded camera maps and parallel alerts
+
+- **CG-17/27.** Save a reviewed layout with a camera ID, reload the app and select it
+  on a compatible recording. Require both boundary and metadata review before
+  applying it. Block import for a changed view, unavailable check or quality
+  warning. Manual drawing must remain usable.
+- **CG-18.** With a controlled speech fixture, start Caution and then deliver
+  High and Critical in one poll. Check the feed number against its card.
+  Require Critical first, then High, then the interrupted Caution. Muting
+  clears pending speech while visual notices stay available.
+- **CG-13/14/16.** Separately check the [concert comparison](concert-parallel.md)
+  with two independent tracker instances and a real accelerated detector.
+  Compare live measurements, API windows, CSVs, overlays, alerts, playback
+  and temporary storage. Fixture tests alone cannot demonstrate throughput
+  or native speech completion.
+
+## 11. Future acceptance (not MVP)
 
 - **Multi-camera:** fusion refuses uncalibrated or time-skewed cameras; the overlap and deduplication policy is applied; track IDs stay camera-local.
 - **Evacuation planning:** outputs carry `DRAFT_FOR_HUMAN_REVIEW` with input versions and assumptions; no automated dispatch, public alert, or PA path exists; scenario simulations and expert review are recorded before any pilot.
