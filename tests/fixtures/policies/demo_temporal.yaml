@@ -1,0 +1,18 @@
+# Synthetic fixture for engineering checks only.
+policy_id: fixture-temporal
+version: 1.0.0
+owner: tests
+approved_by: null
+assessment_status: DEMONSTRATION
+allowed_quality_states: [OK]
+accepted_label_spaces: {}
+rule_signals:
+  - signal_id: mean_zone_count
+    feature: people_count_avg
+    aggregation: mean
+    window_count: 2
+    thresholds: {MEDIUM: 0.5, HIGH: 1.0}
+    threshold_source: "Synthetic fixture for a one-person clip"
+precedence: rules_only
+disagreement_rule: null
+persistence: null

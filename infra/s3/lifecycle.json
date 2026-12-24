@@ -1,0 +1,32 @@
+{
+  "Rules": [
+    {
+      "ID": "AbortIncompleteMultipartUploads",
+      "Status": "Enabled",
+      "Filter": {},
+      "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 1
+      }
+    },
+    {
+      "ID": "ExpireSourceUploadsAfterApprovedRetention",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "uploads/"
+      },
+      "Expiration": {
+        "Days": "__UPLOADS_RETENTION_DAYS__"
+      }
+    },
+    {
+      "ID": "ExpireAnalysisArtifactsAfterApprovedRetention",
+      "Status": "Enabled",
+      "Filter": {
+        "Prefix": "analyses/"
+      },
+      "Expiration": {
+        "Days": "__ANALYSES_RETENTION_DAYS__"
+      }
+    }
+  ]
+}

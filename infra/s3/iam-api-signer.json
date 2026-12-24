@@ -1,0 +1,33 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CreateAndManageSourceUploads",
+      "Effect": "Allow",
+      "Action": [
+        "s3:PutObject",
+        "s3:AbortMultipartUpload",
+        "s3:ListMultipartUploadParts"
+      ],
+      "Resource": "arn:aws:s3:::__BUCKET_NAME__/uploads/*"
+    },
+    {
+      "Sid": "ReadSourcesAndIssueArtifactDownloads",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::__BUCKET_NAME__/uploads/*",
+        "arn:aws:s3:::__BUCKET_NAME__/analyses/*"
+      ]
+    },
+    {
+      "Sid": "DeleteRejectedSourcesAndExpiredArtifacts",
+      "Effect": "Allow",
+      "Action": "s3:DeleteObject",
+      "Resource": [
+        "arn:aws:s3:::__BUCKET_NAME__/uploads/*",
+        "arn:aws:s3:::__BUCKET_NAME__/analyses/*"
+      ]
+    }
+  ]
+}

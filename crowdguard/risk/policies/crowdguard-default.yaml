@@ -1,0 +1,61 @@
+# Experimental bands supplied in the project brief. A zone needs a measured floor area.
+# MEDIUM ("Caution") starts at 2, HIGH at 3.5, and CRITICAL strictly above 5 people/m².
+policy_id: crowdguard-default
+version: 0.2.0
+owner: CrowdGuard engineering
+approved_by: null
+assessment_status: EXPERIMENTAL
+allowed_quality_states: [OK]
+accepted_label_spaces: {}
+rule_signals:
+  - signal_id: zone_density
+    role: density_baseline
+    feature: density_people_per_m2
+    thresholds: {MEDIUM: 2.0, HIGH: 3.5, CRITICAL: 5.0}
+    threshold_source: "User-supplied experimental density bands, revision 1"
+
+  # Each cue can raise the density assessment when it has a measured value and sourced cuts.
+  # Decreasing cuts are ordered MEDIUM > HIGH (for example a negative change in speed).
+  - signal_id: accumulation
+    role: escalation_only
+    feature: accumulation_people_per_s
+    thresholds: null
+  - signal_id: low_motion
+    role: escalation_only
+    feature: mean_speed_px_per_s
+    direction: decreasing
+    thresholds: null
+  - signal_id: slowdown
+    role: escalation_only
+    feature: speed_change_px_per_s
+    direction: decreasing
+    thresholds: null
+  - signal_id: acceleration
+    role: escalation_only
+    feature: speed_change_px_per_s
+    thresholds: null
+  - signal_id: velocity_variance
+    role: escalation_only
+    feature: velocity_variance_px2_per_s2
+    thresholds: null
+  - signal_id: counterflow
+    role: escalation_only
+    feature: counterflow_fraction
+    thresholds: null
+  - signal_id: crossflow
+    role: escalation_only
+    feature: crossflow_fraction
+    thresholds: null
+  - signal_id: stationary_tracks
+    role: escalation_only
+    feature: static_duration_s
+    thresholds: null
+  - signal_id: occupancy_ratio_vs_capacity
+    feature: occupancy_ratio
+    thresholds: null
+  - signal_id: image_density_proxy
+    feature: image_density_proxy_per_10000_px
+    thresholds: null
+precedence: rules_only
+disagreement_rule: null
+persistence: null
